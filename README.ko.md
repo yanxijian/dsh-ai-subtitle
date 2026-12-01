@@ -6,100 +6,104 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:fde2e5b592ac -->
+<!-- translated-from: README.md sha256:e481f3d26dfb -->
 
-DeepSeek Harness 플러그인. **일본어 영상에서 일중 이중 언어 자막**을 만들고, 필요한 의존성(Python, ffmpeg, 모델)을 **스스로 설치**합니다.
+DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
 ```
-영상/오디오 ──ffmpeg──▶ 16 kHz wav ──에너지 VAD + Whisper──▶ asr.json (발화마다 한 줄)
-             ──큐 생성──▶ cues.json (프래그먼트 구간, 직접 편집 가능) ──검증──▶ subtitles.srt
+영상/오디오 ──ffmpeg──▶ 16 kHz wav ──에너지 VAD + Whisper──▶ asr.json (발화마다 1건, 시작·종료 시각 포함)
+             ──문장 분할──▶ cues.json (프래그먼트 구간, 편집 가능) ──커버리지 검증──▶ subtitles.srt
 ```
 
 ## 기능
 
-| 기능 | 상태 |
-|---|---|
-| 런타임 자동 설치: 정적 ffmpeg, CPython 3.12, venv, PyTorch(CUDA 12.8), transformers | ✅ |
-| 다운로드 소스 측정: 국내 미러와 국제 소스를 재고, 1.5배 이상 빠를 때만 국제 소스 선택 | ✅ |
-| 설치 경로 지정·이전·컴포넌트 단위 삭제 | ✅ |
-| 일본어 ASR(`kotoba-whisper-v2.0`, 에너지 VAD, CUDA→CPU 자동 대체) | ✅ |
-| 백그라운드 작업: 진행률·로그 끝부분·**취소**(프로세스 트리 종료) | ✅ |
-| 프로젝트: 고정·숨김·참조만 삭제/파일까지 삭제 | ✅ |
-| 큐 편집: 텍스트·**분할**·**다음 큐와 병합**·±0.1초·자동 시간 복원 | ✅ |
-| 이중 언어 SRT 내보내기(프래그먼트 커버리지 검증) | ✅ |
-| 내장 파일 브라우저(빠른 위치, 마지막 폴더 기억) | ✅ |
-| 용어집·자동 번역·ASS 내보내기 | ⬜ 미구현 |
+- **런타임 자동 설치**: 정적 ffmpeg와 ffprobe, CPython 3.12, 가상 환경, PyTorch(CUDA 12.8), transformers를 하나의 디렉터리에 설치합니다. 그 디렉터리를 삭제하면 완전히 제거됩니다.
+- **다운로드 소스 측정**: ffmpeg, Python, PyPI, 모델 네 갈래를 설치 시 한 번씩 측정합니다. 국제 소스는 실측으로 1.5배 이상 빠를 때만 사용하고, 그 외에는 국내 미러를 유지합니다.
+- **일본어 인식**: kotoba-whisper-v2.0을 사용하며 에너지 VAD로 음성 구간을 먼저 나눕니다. CUDA를 사용할 수 없으면 CPU로 대체하고 그 이유를 로그에 남깁니다.
+- **백그라운드 작업**: 진행률, 단계, 로그 끝부분을 표시합니다. 실행 중인 작업은 취소할 수 있으며 프로세스 트리 전체를 종료합니다.
+- **프로젝트 관리**: 고정, 숨김, 참조만 삭제 또는 로컬 파일까지 삭제의 두 가지 방식.
+- **큐 편집**: 일본어와 중국어 텍스트 수정, 분할, 다음 큐와 병합, 시작·종료 시각을 0.1초 단위로 조정, 자동 시각 복원.
+- **SRT 내보내기**: UTF-8 BOM과 CRLF를 사용하며, 내보내기 전에 프래그먼트 커버리지를 검증합니다.
+- **파일 찾아보기**: 내장 브라우저로 빠른 위치를 제공하고 마지막 디렉터리를 기억합니다.
+
+미구현: 용어집, 자동 번역, ASS 내보내기.
 
 ## 설치
 
-이 저장소는 DSH 번들입니다(`package.json`의 `dsh.bundle.patch`와 `cordis.patch.yml`).
+이 저장소는 DSH 번들로, `package.json`의 `dsh.bundle.patch`와 `cordis.patch.yml`로 선언합니다.
 
 - GUI: **Plugins → Add plugin**에서 이 디렉터리를 선택;
-- 또는 DSH 세션에서 `plugin_manager`의 `install_bundle`에 절대 경로를 전달.
+- 또는 DSH 세션에서 `plugin_manager`의 `install_bundle`에 이 디렉터리의 절대 경로를 `target`으로 전달합니다.
 
-플러그인 id는 `dsh-subtitle`이며 왼쪽 내비게이션에 「字幕工作台」가 나타납니다.
+플러그인 id는 `dsh-subtitle`이며, 설치 후 왼쪽 내비게이션에 「字幕工作台」가 나타납니다.
 
 ## 패널
 
-`main` + `sidebar.panellist`에 등록되고(QQ 봇과 같은 자리), 설정 섹션과 오른쪽 사이드바 탭도 제공합니다.
+DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정 섹션과 오른쪽 사이드바 탭도 제공합니다. 위에서 아래로:
 
-- **상태**: 런타임 경로, 준비 여부, 컴포넌트 배지(초록=이 플러그인이 설치, 파랑=외부 경로, 노랑=없음). 배지를 눌러 재설치하거나 기존 경로를 지정할 수 있고, 이 플러그인이 설치한 것은 `×`로 삭제합니다.
-- **런타임**(기본 접힘): 설치/복구, 모델 함께 받기, 이전, **다운로드 소스**(측정 속도 표시, 다시 측정 가능).
-- **전사**: 미디어 경로와 **찾아보기** 버튼.
-- **작업**: 진행률, 단계, 로그 끝부분, 실행 중이면 **취소**.
-- **프로젝트**: 고정 ★, 숨김 표시, 두 가지 삭제. 프로젝트를 열면 대화상자에서 SRT 내보내기, `cues.json` 가져오기, 큐 편집과 미리보기가 가능합니다.
-
-## 데이터와 API
-
-패널은 로컬 JSON API `/dsh-subtitle/api/…`를 사용합니다(`status`, `job`, `job/cancel`, `projects`, `project`, `install`, `transcribe`, `pin`, `restore`, `delete`, `import-cues`, `save-cues`, `export`, `fs/list`, `fs/places`, `fs/pick`, `runtime/*`, `debug`). localhost의 일반 HTTP 라우트이며 `/api`의 Peer 인증을 거치지 않습니다. **로컬 전용**입니다.
-
-> 클라이언트 번들은 DSH 시작 시 구성되고 `/plugins/<package>/client.js`는 `immutable`로 제공됩니다(revision은 mtime/size). `client.js`를 고친 뒤에는 플러그인을 다시 로드(`remove_bundle` + `install_bundle`)하거나 DSH를 재시작해야 합니다. 패널 상단의 `ui-…`가 현재 빌드입니다.
+- **상태**: 런타임 디렉터리, 준비 여부, 컴포넌트별 배지(초록은 이 플러그인이 설치, 파랑은 외부 경로, 노랑은 없음). 배지를 누르면 재설치하거나 기존 디렉터리를 지정할 수 있고, 이 플러그인이 설치한 것은 `×`로 개별 삭제할 수 있습니다.
+- **런타임**(기본 접힘): 설치와 복구, 모델 동시 다운로드, 전체 이전, 다운로드 소스와 측정 속도(다시 측정 가능).
+- **전사**: 미디어 경로와 「찾아보기」 버튼.
+- **작업**: 진행률 표시줄, 단계, 로그 끝부분. 실행 중에는 「취소」.
+- **프로젝트**: 고정, 숨김 표시, 삭제(참조만 또는 로컬 파일까지). 프로젝트를 열면 대화상자에서 SRT 내보내기, `cues.json` 가져오기, 큐 편집과 미리보기를 사용할 수 있습니다.
 
 ## 에이전트 도구
 
 | 도구 | 역할 |
 |---|---|
-| `subtitle_status` | 런타임 경로, 컴포넌트 상태, 최근 작업 |
-| `subtitle_install` | 런타임 설치·복구(`installDir`, `withModel`) |
-| `subtitle_transcribe` | 영상/오디오를 `asr.json`으로 전사 |
-| `subtitle_job` | 작업 진행률 조회(`waitSeconds`로 대기) |
-| `subtitle_export` | `asr.json`과 큐 파일로 SRT 내보내기 |
+| `subtitle_status` | 런타임 디렉터리, 컴포넌트 상태, 최근 작업 |
+| `subtitle_install` | 런타임 설치 또는 복구(`installDir`, `withModel`) |
+| `subtitle_transcribe` | 영상 또는 오디오를 `asr.json`으로 전사 |
+| `subtitle_job` | 작업 진행률과 결과(`waitSeconds`로 대기) |
+| `subtitle_export` | `asr.json`과 큐 파일로 SRT 내보내기(커버리지 검증) |
+
+## 데이터와 API
+
+패널은 로컬 JSON API(`/dsh-subtitle/api/…`)를 사용합니다: `status`, `job`, `job/cancel`, `projects`, `project`, `install`, `transcribe`, `pin`, `restore`, `delete`, `import-cues`, `save-cues`, `export`, `fs/list`, `fs/places`, `fs/pick`, `runtime/probe`, `runtime/remove`, `runtime/use-path`, `runtime/clear-path`, `runtime/migrate`, `debug`. 이 경로들은 localhost에서만 대기하며 DSH의 `/api` 인증을 거치지 않습니다. 로컬 사용을 전제로 합니다.
 
 ## 런타임 디렉터리
 
-기본값은 `%LOCALAPPDATA%\DshSubtitle`이며 설치 시 임의 경로를 지정할 수 있습니다.
+기본값은 `%LOCALAPPDATA%\DshSubtitle`이며 설치할 때 다른 디렉터리를 지정할 수 있습니다.
 
 ```
 <root>/
   bin/          ffmpeg.exe  ffprobe.exe
   python/       공식 설치 프로그램으로 설치한 CPython 3.12
-  venv/         가상 환경(torch / transformers)
+  venv/         가상 환경(torch, transformers)
   models/       Hugging Face 캐시(HF_HOME)
-  projects/     전사마다 한 디렉터리: audio.wav / asr.json / meta.json / cues.json / subtitles.srt
+  projects/     전사마다 하나의 디렉터리: audio.wav, asr.json, meta.json, cues.json, subtitles.srt
   cache/        다운로드 캐시
-  logs/         client.log(패널 진단)
-  state.json    다운로드 소스, 백엔드, CUDA 프로브, 경로 재정의, 마지막 프로젝트
-  registry.json 고정·숨김 상태
-  runtime.json  「이 플러그인이 설치함」 표식
+  logs/         client.log(패널 진단 로그)
+  state.json    다운로드 소스, 백엔드, CUDA 측정 결과, 경로 재정의, 마지막 프로젝트
+  registry.json 고정과 숨김 상태
+  runtime.json  이 플러그인이 설치했다는 표식
 ```
 
-큰 의존성은 모두 `<root>` 안에 있어 디렉터리를 지우면 완전히 제거됩니다. DSH 프로필을 쓰지 않고 기존 Python 환경도 건드리지 않습니다.
+큰 의존성은 모두 `<root>` 안에 있어 그 디렉터리를 삭제하면 완전히 제거됩니다. DSH 프로필에 쓰지 않고 기존 Python 환경도 변경하지 않습니다. 이전 후에는 새 위치를 가리키는 포인터를 `%LOCALAPPDATA%\DshSubtitle.location.json`에 남깁니다.
 
 ## 명령줄 도구
 
-- `install-cli.js`: `node scripts/install-cli.js [root] [--with-model]`;
-- `build_srt.js` / `qa_cues.js`: `asr.json`과 큐 파일로 SRT 생성·검증;
-- `split_fragments.py`: 프래그먼트를 나눠 교정에 넘김;
-- `patch_cues.js`: `patch.json` 기반의 결정적 삭제·치환;
-- `check-client.mjs`: `client.js` 구문과 최상위 선언 스냅숏 검사.
+`scripts/`에는 DSH 없이 사용할 수 있는 보조 스크립트가 있습니다:
 
-## 제한
+- `install-cli.js`: `node scripts/install-cli.js [root] [--with-model]`로 설치 프로그램을 실행;
+- `build_srt.js`, `qa_cues.js`: `asr.json`과 큐 파일로 SRT를 내보내거나 검증;
+- `split_fragments.py`: 프래그먼트를 여러 조각으로 나눠 배치 교정에 사용;
+- `patch_cues.js`: `patch.json`에 따른 결정적 삭제·치환(프로젝트 텍스트를 코드와 분리);
+- `check-client.mjs`: `client.js` 구문과 최상위 선언 스냅숏을 대조해 선언 누락으로 패널이 렌더링되지 않는 일을 방지합니다.
 
-- **Windows 전용**(ffmpeg 패키지와 경로 처리 기준);
-- **구간 단위 타임스탬프**: transformers 5.x에서 `return_timestamps="word"`가 `IndexError`를 내므로 단어 단위 시각은 없습니다;
-- **자동 번역·용어집 없음**: 중국어는 세션의 모델이 교정해 `cues.json`에 기록합니다;
-- 첫 설치에 약 3 GB(CUDA 빌드 + 모델)를 내려받습니다.
+## 알려진 제한
+
+- **Windows 전용**: ffmpeg 패키지와 경로 처리가 Windows를 전제로 합니다.
+- **구간 단위 시각**: transformers 5.x와 kotoba-whisper의 `return_timestamps="word"`는 `IndexError`를 발생시키므로 프래그먼트마다 시작·종료 시각만 있고 단어 단위 시각은 없습니다.
+- **자동 번역과 용어집 없음**: 중국어는 세션의 모델이 교정해 `cues.json`에 기록합니다.
+- 첫 설치에 약 3 GB(CUDA 빌드와 모델)를 내려받으며 안정적인 회선이 필요합니다.
+
+## 개발
+
+`/plugins/<package>/client.js`는 immutable 캐시로 제공되며 revision은 파일 mtime과 크기에서 결정됩니다. `client.js`를 수정한 뒤에는 플러그인을 다시 로드(`remove_bundle` + `install_bundle`, 또는 DSH 재시작)해야 합니다. 페이지를 새로 고치는 것만으로는 이전 번들이 계속 사용됩니다. 패널 상단의 `ui-…` 표식이 현재 빌드입니다.
+
+앞으로의 계획은 [docs/PLAN.md](docs/PLAN.md)에 있습니다.
 
 ## 라이선스
 
-MIT. 런타임 구성 요소는 각자의 라이선스를 따릅니다: ffmpeg(npm 미러 정적 빌드 또는 gyan.dev), CPython(PSF), PyTorch(BSD-3), transformers(Apache-2.0). 기본 모델 [`kotoba-tech/kotoba-whisper-v2.0`](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0)은 모델 카드를 따릅니다.
+MIT. 런타임 구성 요소는 각자의 라이선스를 따릅니다: ffmpeg(npm 미러 정적 패키지 또는 gyan.dev), CPython(PSF), PyTorch(BSD-3), transformers(Apache-2.0). 기본 모델 [`kotoba-tech/kotoba-whisper-v2.0`](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0)은 모델 카드를 따릅니다.
