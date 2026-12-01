@@ -1,12 +1,13 @@
-# dsh-subtitle
+# dsh-ai-subtitle
 
 **日本語** · [简体中文](README.md) · [English](README.en.md) · [한국어](README.ko.md)
 
-[![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
+[![hygiene](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:e481f3d26dfb -->
+<!-- translated-from: README.md sha256:74529e1fb540 -->
 
 DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日中バイリンガルの SRT に変換します。必要なランタイム（ffmpeg、CPython、PyTorch、transformers）は指定ディレクトリにすべて導入されるため、Python・ffmpeg・モデルを事前に用意する必要はありません。
 
@@ -30,13 +31,21 @@ DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日�
 
 ## 導入
 
-本リポジトリは DSH bundle で、`package.json` の `dsh.bundle.patch` と `cordis.patch.yml` で宣言します。
+```sh
+dsh plugin --profile <profile> add dsh-ai-subtitle
+```
 
-- GUI：**Plugins → Add plugin** でこのディレクトリを選択；
-- または DSH セッションで `plugin_manager` の `install_bundle` に本ディレクトリの絶対パスを渡します。
+デスクトップ版では **Plugins → Add plugin** からも導入できます。プラグイン id は `dsh-ai-subtitle` です。
+導入後、左ナビゲーションに「字幕工作台」が表示されます。
 
-プラグイン id は `dsh-subtitle` です。導入後、左ナビゲーションに「字幕工作台」が表示されます。
+ローカルのチェックアウトから導入する場合：
 
+```sh
+dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
+```
+
+本リポジトリは DSH bundle でもあり、`package.json` の `dsh.bundle.patch` と `cordis.patch.yml`
+で宣言しています。
 ## パネル
 
 DSH のメインパネルと左ナビゲーションの項目として登録され、設定セクションと右サイドバーのタブも提供します。上から順に：
@@ -59,7 +68,7 @@ DSH のメインパネルと左ナビゲーションの項目として登録さ�
 
 ## データと API
 
-パネルはローカルの JSON API（`/dsh-subtitle/api/…`）を使用します：`status`、`job`、`job/cancel`、`projects`、`project`、`install`、`transcribe`、`pin`、`restore`、`delete`、`import-cues`、`save-cues`、`export`、`fs/list`、`fs/places`、`fs/pick`、`runtime/probe`、`runtime/remove`、`runtime/use-path`、`runtime/clear-path`、`runtime/migrate`、`debug`。これらのルートは localhost のみで待ち受け、DSH の `/api` 認証を通りません。ローカル利用を前提としています。
+パネルはローカルの JSON API（`/dsh-ai-subtitle/api/…`）を使用します：`status`、`job`、`job/cancel`、`projects`、`project`、`install`、`transcribe`、`pin`、`restore`、`delete`、`import-cues`、`save-cues`、`export`、`fs/list`、`fs/places`、`fs/pick`、`runtime/probe`、`runtime/remove`、`runtime/use-path`、`runtime/clear-path`、`runtime/migrate`、`debug`。これらのルートは localhost のみで待ち受け、DSH の `/api` 認証を通りません。ローカル利用を前提としています。
 
 ## ランタイムのディレクトリ
 

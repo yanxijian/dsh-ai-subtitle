@@ -1,12 +1,13 @@
-# dsh-subtitle
+# dsh-ai-subtitle
 
 **한국어** · [简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 
-[![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
+[![hygiene](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:e481f3d26dfb -->
+<!-- translated-from: README.md sha256:74529e1fb540 -->
 
 DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
@@ -30,13 +31,21 @@ DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 �
 
 ## 설치
 
-이 저장소는 DSH 번들로, `package.json`의 `dsh.bundle.patch`와 `cordis.patch.yml`로 선언합니다.
+```sh
+dsh plugin --profile <profile> add dsh-ai-subtitle
+```
 
-- GUI: **Plugins → Add plugin**에서 이 디렉터리를 선택;
-- 또는 DSH 세션에서 `plugin_manager`의 `install_bundle`에 이 디렉터리의 절대 경로를 `target`으로 전달합니다.
+데스크톱에서는 **Plugins → Add plugin**에서도 설치할 수 있습니다. 플러그인 id는 `dsh-ai-subtitle`이며,
+설치 후 왼쪽 내비게이션에 「字幕工作台」가 나타납니다.
 
-플러그인 id는 `dsh-subtitle`이며, 설치 후 왼쪽 내비게이션에 「字幕工作台」가 나타납니다.
+로컬 체크아웃에서 설치하려면:
 
+```sh
+dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
+```
+
+이 저장소는 DSH 번들이기도 하며, `package.json`의 `dsh.bundle.patch`와 `cordis.patch.yml`로
+선언합니다.
 ## 패널
 
 DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정 섹션과 오른쪽 사이드바 탭도 제공합니다. 위에서 아래로:
@@ -59,7 +68,7 @@ DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정
 
 ## 데이터와 API
 
-패널은 로컬 JSON API(`/dsh-subtitle/api/…`)를 사용합니다: `status`, `job`, `job/cancel`, `projects`, `project`, `install`, `transcribe`, `pin`, `restore`, `delete`, `import-cues`, `save-cues`, `export`, `fs/list`, `fs/places`, `fs/pick`, `runtime/probe`, `runtime/remove`, `runtime/use-path`, `runtime/clear-path`, `runtime/migrate`, `debug`. 이 경로들은 localhost에서만 대기하며 DSH의 `/api` 인증을 거치지 않습니다. 로컬 사용을 전제로 합니다.
+패널은 로컬 JSON API(`/dsh-ai-subtitle/api/…`)를 사용합니다: `status`, `job`, `job/cancel`, `projects`, `project`, `install`, `transcribe`, `pin`, `restore`, `delete`, `import-cues`, `save-cues`, `export`, `fs/list`, `fs/places`, `fs/pick`, `runtime/probe`, `runtime/remove`, `runtime/use-path`, `runtime/clear-path`, `runtime/migrate`, `debug`. 이 경로들은 localhost에서만 대기하며 DSH의 `/api` 인증을 거치지 않습니다. 로컬 사용을 전제로 합니다.
 
 ## 런타임 디렉터리
 

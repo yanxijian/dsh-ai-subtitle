@@ -1,8 +1,7 @@
 {
-  "name": "dsh-subtitle",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Japanese video to bilingual subtitles inside DeepSeek Harness: a self-installing ASR runtime, cue editing and SRT export.",
+  "name": "dsh-ai-subtitle",
+  "version": "0.2.0",
+  "description": "Japanese video to bilingual JP/zh subtitles inside DeepSeek Harness: a self-installing ffmpeg, Python and Whisper runtime, cue editing and SRT export.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -14,13 +13,25 @@
   "files": [
     "index.js",
     "client.js",
-    "src",
-    "python",
-    "scripts",
     "cordis.patch.yml",
+    "src",
+    "python/worker.py",
+    "scripts/install-cli.js",
+    "scripts/build_srt.js",
+    "scripts/qa_cues.js",
+    "scripts/patch_cues.js",
+    "scripts/split_fragments.py",
+    "scripts/check-client.mjs",
+    "scripts/client-symbols.json",
     "locale/*.json",
-    "docs",
-    "icon.svg"
+    "docs/DETAIL.md",
+    "docs/PLAN.md",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "README.ja.md",
+    "README.ko.md",
+    "LICENSE"
   ],
   "scripts": {
     "check": "node scripts/check-client.mjs"
@@ -42,7 +53,31 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.2.1"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "subtitle",
+    "subtitles",
+    "srt",
+    "whisper",
+    "asr",
+    "japanese",
+    "bilingual"
+  ],
+  "author": {
+    "name": "Xijian Yan"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yanxijian/dsh-ai-subtitle.git"
+  },
+  "homepage": "https://github.com/yanxijian/dsh-ai-subtitle#readme",
+  "bugs": {
+    "url": "https://github.com/yanxijian/dsh-ai-subtitle/issues"
+  }
 }

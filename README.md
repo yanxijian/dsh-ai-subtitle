@@ -1,9 +1,10 @@
-# dsh-subtitle
+# dsh-ai-subtitle
 
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-[![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
+[![hygiene](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
 DeepSeek Harness（DSH）的字幕插件，把日语视频转成中日双语 SRT。插件在指定目录内安装所需的全部运行时（ffmpeg、CPython、PyTorch、transformers），无需预先安装 Python、ffmpeg 或模型。
@@ -28,13 +29,19 @@ DeepSeek Harness（DSH）的字幕插件，把日语视频转成中日双语 SRT
 
 ## 安装
 
-本仓库是 DSH bundle，由 `package.json` 的 `dsh.bundle.patch` 与 `cordis.patch.yml` 声明。
+```sh
+dsh plugin --profile <profile> add dsh-ai-subtitle
+```
 
-- 图形界面：**Plugins → Add plugin**，选择本目录；
-- 或在 DSH 会话中使用 `plugin_manager` 的 `install_bundle`，`target` 传入本目录的绝对路径。
+桌面用户也可以在 **Plugins → Add plugin** 中安装。插件 id 为 `dsh-ai-subtitle`，安装后左侧导航出现「字幕工作台」。
 
-插件 id 为 `dsh-subtitle`，安装后左侧导航出现「字幕工作台」。
+从本地检出安装：
 
+```sh
+dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
+```
+
+本仓库同时是 DSH bundle，由 `package.json` 的 `dsh.bundle.patch` 与 `cordis.patch.yml` 声明。
 ## 界面
 
 面板注册为 DSH 主面板与左侧导航入口，同时提供设置分区和右侧栏标签。自上而下：
@@ -57,7 +64,7 @@ DeepSeek Harness（DSH）的字幕插件，把日语视频转成中日双语 SRT
 
 ## 数据与接口
 
-面板通过本地 JSON 路由取数（`/dsh-subtitle/api/…`）：`status`、`job`、`job/cancel`、`projects`、`project`、`install`、`transcribe`、`pin`、`restore`、`delete`、`import-cues`、`save-cues`、`export`、`fs/list`、`fs/places`、`fs/pick`、`runtime/probe`、`runtime/remove`、`runtime/use-path`、`runtime/clear-path`、`runtime/migrate`、`debug`。这些路由仅监听本机，不经过 DSH 的 `/api` 鉴权，适用于本机使用。
+面板通过本地 JSON 路由取数（`/dsh-ai-subtitle/api/…`）：`status`、`job`、`job/cancel`、`projects`、`project`、`install`、`transcribe`、`pin`、`restore`、`delete`、`import-cues`、`save-cues`、`export`、`fs/list`、`fs/places`、`fs/pick`、`runtime/probe`、`runtime/remove`、`runtime/use-path`、`runtime/clear-path`、`runtime/migrate`、`debug`。这些路由仅监听本机，不经过 DSH 的 `/api` 鉴权，适用于本机使用。
 
 ## 运行时目录
 

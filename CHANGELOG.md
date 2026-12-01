@@ -1,18 +1,32 @@
 # Changelog
 
-All notable changes to dsh-subtitle are documented here. Entries are grouped by
+All notable changes to dsh-ai-subtitle are documented here. Entries are grouped by
 release; the "Decisions" section records why something is the way it is, because
 the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+### Added
+
+- Published to npm as `dsh-ai-subtitle`. The READMEs carry an npm badge and document
+  `dsh plugin --profile <profile> add dsh-ai-subtitle` alongside the directory install.
+- Package metadata for distribution: `repository`, `homepage`, `bugs`, `keywords`,
+  `engines` (node and dsh) and an explicit `files` whitelist.
+
 ### Changed
 
-- The four READMEs were rewritten for a consistent, repository-focused voice:
-  unrelated comparisons were removed and the feature list now matches what the
-  plugin actually ships.
-- The default `README.md` is now Simplified Chinese; English moved to
-  `README.en.md`, and the site card and GitHub About text follow that order.
+- Renamed the package and the repository from `dsh-subtitle` to `dsh-ai-subtitle`: the
+  former name is registered on npm by an unrelated project. The plugin row id, the client
+  module id and the local API prefix (`/dsh-ai-subtitle/api`) follow the new name, so an
+  existing installation must be removed and installed again.
+- The four READMEs were rewritten for a consistent, repository-focused voice: unrelated
+  comparisons were removed and the feature list now matches what the plugin ships.
+- The default `README.md` is now Simplified Chinese; English moved to `README.en.md`, and
+  the site card and GitHub About text follow that order.
+- The tarball no longer ships `python/__pycache__` or the vendored checker: `files` lists
+  `python/worker.py` and the user-facing scripts instead of whole directories.
 
 ## [0.1.0] - 2026-12-02
 
@@ -85,5 +99,6 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-subtitle/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/yanxijian/dsh-subtitle/releases/tag/v0.1.0
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.2.0
+[0.1.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.1.0

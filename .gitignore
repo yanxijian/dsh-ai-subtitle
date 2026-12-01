@@ -10,3 +10,4 @@ __pycache__/
 *.ass
 *.vtt
 subwork/
+*.tgz
