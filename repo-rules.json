@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "skip_dirs": [
+    ".git",
+    "node_modules",
+    "dist",
+    "build",
+    ".venv",
+    "__pycache__",
+    ".repo-rules"
+  ],
+  "skip_prefixes": [
+    "build-"
+  ],
+  "skip_globs": [],
+  "encoding": [
+    {
+      "glob": "*.js",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.mjs",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.cjs",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.json",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.md",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.yml",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.yaml",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.py",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "*.svg",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": ".gitignore",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": ".gitattributes",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": ".editorconfig",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": ".githooks/pre-commit",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": ".githooks/commit-msg",
+      "bom": false,
+      "eol": "lf"
+    },
+    {
+      "glob": "LICENSE",
+      "bom": false,
+      "eol": "lf"
+    }
+  ],
+  "width": {
+    "globs": [],
+    "limit": 140,
+    "tab_width": 2
+  },
+  "forbidden": [
+    {
+      "id": "mojibake",
+      "globs": [
+        "*.md"
+      ],
+      "pattern": "(\u00c3|\u00c2|\u00e2\u20ac|\u00ef\u00bc|\u00e3\u20ac)",
+      "message": "mojibake: this file was rewritten through a wrong code page; re-save it as UTF-8"
+    }
+  ],
+  "headers": {
+    "globs": [],
+    "first_line": "#pragma once",
+    "forbid_namespace_using": true
+  },
+  "versions": [
+    {
+      "id": "release-version",
+      "sources": [
+        {
+          "path": "package.json",
+          "pattern": "\"version\"\\s*:\\s*\"(\\d+)\\.(\\d+)\\.(\\d+)\""
+        },
+        {
+          "path": "CHANGELOG.md",
+          "pattern": "## \\[(\\d+)\\.(\\d+)\\.(\\d+)\\]"
+        }
+      ]
+    }
+  ],
+  "changelog": {
+    "path": "CHANGELOG.md",
+    "require": "## [Unreleased]",
+    "link_definitions": true
+  },
+  "required_files": [
+    ".editorconfig",
+    ".gitattributes",
+    ".githooks/commit-msg",
+    ".githooks/pre-commit",
+    ".github/workflows/hygiene.yml",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.ja.md",
+    "README.ko.md",
+    "README.md",
+    "README.zh-CN.md",
+    "client.js",
+    "cordis.patch.yml",
+    "docs/DETAIL.md",
+    "docs/PLAN.md",
+    "icon.svg",
+    "index.js",
+    "package.json",
+    "repo-rules.json",
+    "scripts/check-client.mjs",
+    "scripts/repo_rules.py",
+    "src/api.js",
+    "src/cues.js",
+    "src/installer.js",
+    "src/runtime.js"
+  ],
+  "markdown": {
+    "globs": [
+      "*.md"
+    ],
+    "check_links": true,
+    "languages": {
+      "default": "README.md",
+      "variants": [
+        "README.zh-CN.md",
+        "README.ja.md",
+        "README.ko.md"
+      ],
+      "switch_line": true,
+      "stale": "warning"
+    }
+  },
+  "gitattributes": {
+    "path": ".gitattributes",
+    "required_patterns": [
+      "\\* text=auto",
+      "\\*\\.js\\s+text eol=lf",
+      "\\*\\.json\\s+text eol=lf",
+      "\\*\\.md\\s+text eol=lf",
+      "\\*\\.yml\\s+text eol=lf",
+      "\\*\\.py\\s+text eol=lf"
+    ]
+  },
+  "readme_badges": {
+    "files": [
+      "README.md",
+      "README.zh-CN.md",
+      "README.ja.md",
+      "README.ko.md"
+    ],
+    "min": 3,
+    "require": [
+      "actions/workflows/",
+      "img.shields.io/badge/License"
+    ]
+  },
+  "about": {
+    "description": "Japanese video to bilingual JP/zh subtitles inside DeepSeek Harness: a self-installing ffmpeg + Python + Whisper runtime, cue editing and SRT export | 日语视频转中日双语字幕的 DeepSeek Harness 插件：自带 ffmpeg/Python/Whisper 运行时，可编辑 cue 并导出 SRT",
+    "order": "en-zh"
+  },
+  "comments": {
+    "english": true
+  },
+  "commit_message": {
+    "english": true
+  },
+  "actions": {
+    "require": {
+      "actions/checkout": "v7",
+      "actions/setup-python": "v7",
+      "actions/setup-node": "v7"
+    },
+    "allow_sha": true
+  }
+}

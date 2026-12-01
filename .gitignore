@@ -1,0 +1,12 @@
+node_modules/
+*.log
+dist/
+.venv/
+__pycache__/
+*.pyc
+.tmp/
+# never commit media or subtitle output
+*.srt
+*.ass
+*.vtt
+subwork/
