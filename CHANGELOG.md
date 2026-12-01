@@ -6,6 +6,11 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+### Changed
+
+- The default `README.md` is now Simplified Chinese; English moved to
+  `README.en.md`, and the site card and GitHub About text follow that order.
+
 ## [0.1.0] - 2026-12-02
 
 First public release. The repository was recreated from a private working tree, so

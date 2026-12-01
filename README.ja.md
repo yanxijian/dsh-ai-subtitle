@@ -1,13 +1,12 @@
 # dsh-subtitle
 
-**日本語** · [English](README.md) · [简体中文](README.zh-CN.md) · [한국어](README.ko.md)
-
+**日本語** · [简体中文](README.md) · [English](README.en.md) · [한국어](README.ko.md)
 
 [![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:870a136a0709 -->
+<!-- translated-from: README.md sha256:fde2e5b592ac -->
 
 DeepSeek Harness の字幕プラグイン。**日本語動画から日中バイリンガル字幕**を作り、必要な依存関係（Python、ffmpeg、モデル）を**すべて自分で導入**します。
 
