@@ -1,14 +1,14 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-subtitle',
+  id: 'dsh-ai-subtitle',
   factory(require) {
     const React = require('react')
     const h = React.createElement
     const { useCallback, useEffect, useRef, useState } = React
 
-    const TAB_ID = 'dsh-subtitle/studio'
+    const TAB_ID = 'dsh-ai-subtitle/studio'
     const TAB_KIND = 'subtitle-studio'
     const PANEL_ID = 'subtitle-studio-panel'
-    const API = '/dsh-subtitle/api'
+    const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
     const BUILD = 'ui-2026-12-03k'
     function trace(message) {
@@ -1371,7 +1371,7 @@ window.__ModuleLoader__.load({
             try {
               stops.push(factory())
             } catch (error) {
-              console.warn('[dsh-subtitle] could not register ' + name + ':', error)
+              console.warn('[dsh-ai-subtitle] could not register ' + name + ':', error)
             }
           }
           // The global panel body and the left navigation row that opens it.
@@ -1389,7 +1389,7 @@ window.__ModuleLoader__.load({
               pageSlots.register({ name: 'settings.section', id: 'subtitle', order: 8, label: '字幕工作台' }, SafeStudio),
             ),
           )
-          console.info('[dsh-subtitle] subtitle studio registered (stops=' + stops.length + ')')
+          console.info('[dsh-ai-subtitle] subtitle studio registered (stops=' + stops.length + ')')
           return () => {
             for (const stop of stops.reverse()) if (stop) stop()
           }
@@ -1401,11 +1401,11 @@ window.__ModuleLoader__.load({
           if (typeof ctx.inject === 'function') ctx.inject(['layout'], registerPanel)
           else registerPanel(ctx)
         } catch (error) {
-          console.warn('[dsh-subtitle] layout-scoped registration failed, retrying in place:', error)
+          console.warn('[dsh-ai-subtitle] layout-scoped registration failed, retrying in place:', error)
           try {
             registerPanel(ctx)
           } catch (inner) {
-            console.error('[dsh-subtitle] panel registration failed:', inner)
+            console.error('[dsh-ai-subtitle] panel registration failed:', inner)
           }
         }
 
@@ -1435,7 +1435,7 @@ window.__ModuleLoader__.load({
             )
           }
         } catch (error) {
-          console.warn('[dsh-subtitle] sidebar tab registration skipped:', error)
+          console.warn('[dsh-ai-subtitle] sidebar tab registration skipped:', error)
         }
       },
     }

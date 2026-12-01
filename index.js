@@ -6,7 +6,7 @@ import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob } from './src/jobs.js'
 import { buildRows, cueStats, loadCues, validateCues, writeSrt } from './src/cues.js'
 
-export const name = 'dsh-subtitle'
+export const name = 'dsh-ai-subtitle'
 export const inject = ['tools']
 
 const runtimes = new Map()

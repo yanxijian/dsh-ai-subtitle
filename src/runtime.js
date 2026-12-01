@@ -8,7 +8,7 @@ import { startJob } from './jobs.js'
 
 const STAMP = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
 const MARKER = 'runtime.json'
-const MANAGED_BY = 'dsh-subtitle'
+const MANAGED_BY = 'dsh-ai-subtitle'
 
 /** Components in display order: general-purpose tooling first. */
 const ORDER = ['python', 'python-venv', 'ffmpeg', 'torch', 'transformers', 'model-cache']

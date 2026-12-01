@@ -23,7 +23,7 @@ export function download(url, dest, onProgress, signal, redirects = 6) {
     const get = target.protocol === 'http:' ? httpGet : httpsGet
     const request = get(
       target,
-      { headers: { 'user-agent': 'dsh-subtitle', accept: '*/*' } },
+      { headers: { 'user-agent': 'dsh-ai-subtitle', accept: '*/*' } },
       (response) => {
         const status = response.statusCode || 0
         if ([301, 302, 303, 307, 308].includes(status) && response.headers.location && redirects > 0) {

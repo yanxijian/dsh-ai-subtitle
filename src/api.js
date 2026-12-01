@@ -8,7 +8,7 @@ import { buildRows, cueStats, deriveCueTimes, toSrt, validateCues } from './cues
 import { forgetProject, loadRegistry, patchProject } from './registry.js'
 import { chooseSources, sourcesFromState } from './sources.js'
 
-const PREFIX = '/dsh-subtitle/api'
+const PREFIX = '/dsh-ai-subtitle/api'
 
 function send(res, value, status = 200) {
   const body = JSON.stringify(value)

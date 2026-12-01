@@ -59,7 +59,7 @@ export async function probe(url, options = {}) {
   const started = Date.now()
   try {
     const response = await fetch(url, {
-      headers: { range: `bytes=0-${bytes - 1}`, 'user-agent': 'dsh-subtitle' },
+      headers: { range: `bytes=0-${bytes - 1}`, 'user-agent': 'dsh-ai-subtitle' },
       signal: controller.signal,
       redirect: 'follow',
     })

@@ -1,12 +1,13 @@
-# dsh-subtitle
+# dsh-ai-subtitle
 
 **English** · [简体中文](README.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-[![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
+[![hygiene](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-ai-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:e481f3d26dfb -->
+<!-- translated-from: README.md sha256:74529e1fb540 -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -40,16 +41,21 @@ Not implemented yet: glossary, automatic translation, ASS export.
 
 ## Installation
 
-This repository is a DSH bundle, declared by `dsh.bundle.patch` in `package.json` and
+```sh
+dsh plugin --profile <profile> add dsh-ai-subtitle
+```
+
+Desktop users can also install it from **Plugins → Add plugin**. The plugin id is `dsh-ai-subtitle`;
+after installation the "字幕工作台" entry appears in the left navigation.
+
+To install from a local checkout:
+
+```sh
+dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
+```
+
+This repository is also a DSH bundle, declared by `dsh.bundle.patch` in `package.json` and
 `cordis.patch.yml`.
-
-- GUI: **Plugins → Add plugin**, then select this directory;
-- Or from a DSH session, call `plugin_manager` with `install_bundle` and pass the
-  absolute path of this directory as `target`.
-
-The plugin id is `dsh-subtitle`. After installation, the "字幕工作台" entry appears in the
-left navigation.
-
 ## Panel
 
 The panel is registered as a DSH main panel and a left-navigation entry, and also
@@ -78,7 +84,7 @@ provides a settings section and a right-sidebar tab. From top to bottom:
 
 ## Data and routes
 
-The panel reads a local JSON API under `/dsh-subtitle/api/…`: `status`, `job`,
+The panel reads a local JSON API under `/dsh-ai-subtitle/api/…`: `status`, `job`,
 `job/cancel`, `projects`, `project`, `install`, `transcribe`, `pin`, `restore`, `delete`,
 `import-cues`, `save-cues`, `export`, `fs/list`, `fs/places`, `fs/pick`, `runtime/probe`,
 `runtime/remove`, `runtime/use-path`, `runtime/clear-path`, `runtime/migrate`, `debug`.
