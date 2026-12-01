@@ -8,6 +8,9 @@ the reasoning is the part that does not survive in the code.
 
 ### Changed
 
+- The four READMEs were rewritten for a consistent, repository-focused voice:
+  unrelated comparisons were removed and the feature list now matches what the
+  plugin actually ships.
 - The default `README.md` is now Simplified Chinese; English moved to
   `README.en.md`, and the site card and GitHub About text follow that order.
 
