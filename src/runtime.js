@@ -1,0 +1,376 @@
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { DEFAULT_MODEL, hfEnv, installRuntime, run } from './installer.js'
+import { ensureDirs, layout, packageDir, readState, resolveDefaultRoot, writePointer, writeState } from './paths.js'
+import { loadRegistry, saveRegistry } from './registry.js'
+import { startJob } from './jobs.js'
+
+const STAMP = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+const MARKER = 'runtime.json'
+const MANAGED_BY = 'dsh-subtitle'
+
+/** Components in display order: general-purpose tooling first. */
+const ORDER = ['python', 'python-venv', 'ffmpeg', 'torch', 'transformers', 'model-cache']
+
+const LABELS = {
+  python: 'Python',
+  'python-venv': 'Python venv',
+  ffmpeg: 'ffmpeg',
+  torch: 'PyTorch',
+  transformers: 'transformers',
+  'model-cache': 'Whisper 模型',
+}
+
+function slugify(text) {
+  return String(text)
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'project'
+}
+
+function secondsToClock(value) {
+  const total = Math.max(0, value)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = Math.floor(total % 60)
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+const whichCache = new Map()
+const WHICH_TTL = 60_000
+
+/**
+ * `where` spawns a process and blocks the Host event loop, so the answer is
+ * cached: /status is polled and must never stall the UI thread.
+ */
+function which(exe) {
+  const now = Date.now()
+  const cached = whichCache.get(exe)
+  if (cached && now - cached.at < WHICH_TTL) return cached.path
+  let found
+  try {
+    const out = execFileSync('where', [exe], { encoding: 'utf8', timeout: 4000, windowsHide: true })
+    found = out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)[0]
+  } catch {
+    found = undefined
+  }
+  whichCache.set(exe, { path: found, at: now })
+  return found
+}
+
+function applyOverrides(L, state) {
+  const overrides = (state && state.overrides) || {}
+  if (overrides.ffmpeg) {
+    L.ffmpeg = join(overrides.ffmpeg, 'ffmpeg.exe')
+    L.ffprobe = join(overrides.ffmpeg, 'ffprobe.exe')
+  }
+  if (overrides.python) {
+    L.pythonExe = join(overrides.python, 'python.exe')
+  }
+  if (overrides['python-venv']) {
+    L.venv = overrides['python-venv']
+    L.venvPython = join(overrides['python-venv'], 'Scripts', 'python.exe')
+    L.venvLib = join(overrides['python-venv'], 'Lib', 'site-packages')
+  }
+}
+
+export class Runtime {
+  constructor(installDir) {
+    const root = installDir || process.env.DSH_SUBTITLE_DIR || resolveDefaultRoot()
+    this.L = layout(root)
+    applyOverrides(this.L, readState(this.L))
+    ensureDirs(this.L)
+    this.adopt()
+  }
+
+  get root() {
+    return this.L.root
+  }
+
+  get projectRoot() {
+    return this.L.projects
+  }
+
+  /** A runtime is ours when it carries the marker, or was installed by this plugin. */
+  ownsRuntime() {
+    if (existsSync(join(this.L.root, MARKER))) return true
+    const state = readState(this.L)
+    return Boolean(state.installedAt)
+  }
+
+  adopt() {
+    const marker = join(this.L.root, MARKER)
+    if (existsSync(marker) || !this.ownsRuntime()) return
+    writeFileSync(
+      marker,
+      JSON.stringify({ managedBy: MANAGED_BY, schema: 1, adoptedAt: new Date().toISOString() }, null, 1),
+      'utf8',
+    )
+  }
+
+  components() {
+    const L = this.L
+    const state = readState(L)
+    const overrides = state.overrides || {}
+    const owns = this.ownsRuntime()
+    const externalPython = which('python')
+    const externalFfmpeg = which('ffmpeg')
+
+    const describe = (name, managedPath, overridePath, fallbackPath) => {
+      let status = 'missing'
+      let path = managedPath
+      if (overridePath) {
+        status = 'external'
+        path = overridePath
+      } else if (managedPath && existsSync(managedPath)) {
+        status = owns ? 'managed' : 'external'
+      } else if (fallbackPath) {
+        status = 'external'
+        path = fallbackPath
+      }
+      return {
+        name,
+        label: LABELS[name] || name,
+        status,
+        path: path || '',
+        removable: status === 'managed',
+        hasOverride: Boolean(overridePath),
+        backend: state.backend,
+      }
+    }
+
+    const list = [
+      describe('python', L.pythonExe, overrides.python && join(overrides.python, 'python.exe'), externalPython),
+      describe('python-venv', L.venvPython, overrides['python-venv'] && join(overrides['python-venv'], 'Scripts', 'python.exe'), undefined),
+      describe('ffmpeg', L.ffmpeg, overrides.ffmpeg && join(overrides.ffmpeg, 'ffmpeg.exe'), externalFfmpeg),
+      describe('torch', join(L.venvLib, 'torch'), undefined, undefined),
+      describe('transformers', join(L.venvLib, 'transformers'), undefined, undefined),
+      describe('model-cache', join(L.models, 'hub'), undefined, undefined),
+    ]
+    return list.sort((a, b) => ORDER.indexOf(a.name) - ORDER.indexOf(b.name))
+  }
+
+  ready(components = this.components()) {
+    const byName = Object.fromEntries(components.map((component) => [component.name, component.status]))
+    return ['ffmpeg', 'python-venv', 'torch', 'transformers'].every((name) => byName[name] !== 'missing')
+  }
+
+  backend() {
+    return 'torch'
+  }
+
+  get modelName() {
+    return DEFAULT_MODEL
+  }
+
+  statusText() {
+    const L = this.L
+    const state = readState(L)
+    const lines = [
+      `install dir: ${L.root}`,
+      `managed by this plugin: ${this.ownsRuntime() ? 'yes' : 'no'}`,
+      `ready: ${this.ready() ? 'yes' : 'no'}`,
+      `backend: ${state.backend || 'torch'}`,
+      `default model: ${DEFAULT_MODEL}`,
+      'components:',
+    ]
+    for (const component of this.components()) {
+      const tag = component.status === 'managed' ? 'ours' : component.status === 'external' ? 'external' : 'missing'
+      lines.push(`  [${component.status === 'missing' ? ' ' : 'x'}] ${component.name} (${tag}) ${component.path}`)
+    }
+    if (state.installedAt) lines.push(`installed at: ${state.installedAt}`)
+    if (state.torchProbe) lines.push(`torch probe: ${state.torchProbe}`)
+    if (state.lastProject) lines.push(`last project: ${state.lastProject}`)
+    return lines.join('\n')
+  }
+
+  install(options = {}) {
+    return startJob('install', `install runtime at ${this.root}`, (job) =>
+      installRuntime(this.L, { ...options, model: options.model || DEFAULT_MODEL }, job, job.signal),
+    { root: this.root })
+  }
+
+  removeComponent(name) {
+    const component = this.components().find((item) => item.name === name)
+    if (!component) throw new Error(`unknown component: ${name}`)
+    if (component.status !== 'managed') throw new Error('只能删除本插件安装的组件（外部来源不受影响）')
+    const L = this.L
+    const drop = (target) => {
+      if (target) rmSync(target, { recursive: true, force: true })
+    }
+    if (name === 'ffmpeg') {
+      drop(L.ffmpeg)
+      drop(L.ffprobe)
+    } else if (name === 'python') {
+      drop(L.pythonDir)
+      drop(L.venv)
+    } else if (name === 'python-venv') {
+      drop(L.venv)
+    } else if (name === 'torch' || name === 'transformers') {
+      if (existsSync(L.venvLib)) {
+        const prefixes = name === 'torch'
+          ? ['torch', 'nvidia', 'ctranslate2']
+          : ['transformers', 'tokenizers', 'huggingface', 'safetensors', 'sentencepiece']
+        for (const entry of readdirSync(L.venvLib)) {
+          if (prefixes.some((prefix) => entry.toLowerCase().startsWith(prefix))) drop(join(L.venvLib, entry))
+        }
+      }
+    } else if (name === 'model-cache') {
+      drop(L.models)
+    }
+    return this.components()
+  }
+
+  usePath(name, dir) {
+    if (!['ffmpeg', 'python', 'python-venv'].includes(name)) throw new Error(`路径覆盖不支持 ${name}`)
+    const target = resolve(dir)
+    const required = name === 'ffmpeg' ? join(target, 'ffmpeg.exe') : name === 'python' ? join(target, 'python.exe') : join(target, 'Scripts', 'python.exe')
+    if (!existsSync(required)) throw new Error(`该目录下找不到 ${basename(required)}`)
+    const state = readState(this.L)
+    const overrides = { ...(state.overrides || {}), [name]: target }
+    writeState(this.L, { overrides })
+    this.L = layout(this.L.root)
+    applyOverrides(this.L, { overrides })
+    return this.components()
+  }
+
+  clearPathOverride(name) {
+    const state = readState(this.L)
+    const overrides = { ...(state.overrides || {}) }
+    delete overrides[name]
+    writeState(this.L, { overrides })
+    this.L = layout(this.L.root)
+    applyOverrides(this.L, { overrides })
+    return this.components()
+  }
+
+  /** Move the whole runtime; refused unless this plugin owns the directory. */
+  migrate(target) {
+    if (!this.ownsRuntime()) throw new Error('这个目录不是本插件安装的运行时，不能迁移')
+    const source = resolve(this.root)
+    const dest = resolve(target)
+    if (dest === source) throw new Error('目标目录与当前目录相同')
+    if (dest.startsWith(source + sep) || source.startsWith(dest + sep)) {
+      throw new Error('目标目录不能是当前目录的子目录或父目录')
+    }
+    if (existsSync(dest) && readdirSync(dest).length > 0) throw new Error('目标目录必须为空或不存在')
+
+    mkdirSync(dirname(dest), { recursive: true })
+    try {
+      renameSync(source, dest)
+    } catch {
+      cpSync(source, dest, { recursive: true })
+      rmSync(source, { recursive: true, force: true })
+    }
+
+    const registry = loadRegistry(dest)
+    const moved = {}
+    for (const [dir, value] of Object.entries(registry.projects)) {
+      moved[join(dest, 'projects', basename(dir))] = value
+    }
+    saveRegistry(dest, { version: 1, projects: moved })
+
+    writePointer(dest)
+    this.L = layout(dest)
+    applyOverrides(this.L, readState(this.L))
+    ensureDirs(this.L)
+    return dest
+  }
+
+  transcribe({ media, model, language = 'ja', device = 'cuda' }) {
+    const L = this.L
+    if (!existsSync(media)) throw new Error(`media not found: ${media}`)
+    if (!this.ready()) throw new Error(`runtime is not installed yet; run subtitle_install for ${L.root} first`)
+    const projectDir = join(L.projects, `${slugify(basename(media))}-${STAMP()}`)
+    mkdirSync(projectDir, { recursive: true })
+
+    return startJob('transcribe', basename(media), async (job) => {
+      const wav = join(projectDir, 'audio.wav')
+      const asrPath = join(projectDir, 'asr.json')
+
+      job.report(2, 'probe', 'reading duration')
+      const probe = await run(L.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', media], { signal: job.signal })
+      const duration = Number((probe.stdout || '0').trim()) || 0
+      job.note(`duration ${secondsToClock(duration)}`)
+
+      job.report(4, 'audio', 'extracting 16 kHz mono wav')
+      let lastPct = 4
+      const ffmpeg = await run(
+        L.ffmpeg,
+        ['-hide_banner', '-y', '-i', media, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav],
+        {
+          signal: job.signal,
+          onLine: (line) => {
+            const match = /time=(\d+):(\d+):(\d+\.\d+)/.exec(line)
+            if (match && duration > 0) {
+              const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])
+              const pct = 4 + (seconds / duration) * 16
+              if (pct - lastPct > 1) {
+                lastPct = pct
+                job.report(pct, 'audio', secondsToClock(seconds))
+              }
+            }
+          },
+        },
+      )
+      if (ffmpeg.code !== 0) throw new Error(`ffmpeg failed: ${ffmpeg.stderr.slice(-500)}`)
+
+      job.report(21, 'asr', 'loading model')
+      const worker = join(packageDir(), 'python', 'worker.py')
+      const child = run(
+        L.venvPython,
+        [
+          worker, 'transcribe',
+          '--audio', wav,
+          '--out', asrPath,
+          '--model', model || DEFAULT_MODEL,
+          '--language', language,
+          '--device', device,
+        ],
+        {
+          env: hfEnv(L),
+          signal: job.signal,
+          onLine: (line) => {
+            if (line.startsWith('{')) {
+              try {
+                const event = JSON.parse(line)
+                if (event.type === 'stage') job.report(22 + (event.pct || 0) * 0.7, 'asr', event.msg || '')
+                else if (event.type === 'progress') job.report(22 + (event.pct || 0) * 0.7, 'asr', event.msg || '')
+                else if (event.type === 'info') job.note(event.msg)
+              } catch {
+                job.note(line)
+              }
+            } else {
+              job.note(line)
+            }
+          },
+        },
+      )
+      const result = await child
+      if (result.code !== 0) throw new Error(`worker failed: ${(result.stderr || '').slice(-800)}`)
+
+      job.report(95, 'post', 'reading fragments')
+      const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
+      const fragments = asr.fragments || []
+      writeFileSync(
+        join(projectDir, 'meta.json'),
+        JSON.stringify({ media, duration, model: asr.model, device: asr.device, createdAt: new Date().toISOString() }, null, 2),
+        'utf8',
+      )
+      writeState(L, { lastProject: relative(L.root, projectDir) })
+      job.report(100, 'done', '')
+
+      const chars = fragments.reduce((sum, f) => sum + (f.text || '').length, 0)
+      return [
+        `project: ${projectDir}`,
+        `fragments: ${fragments.length}`,
+        `model: ${asr.model} (${asr.device})`,
+        `duration: ${secondsToClock(duration)}`,
+        `chars: ${chars}`,
+        `asr.json: ${asrPath}`,
+      ].join('\n')
+    }, { projectDir })
+  }
+}

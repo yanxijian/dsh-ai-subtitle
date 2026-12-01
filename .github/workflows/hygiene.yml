@@ -1,0 +1,58 @@
+# Repository rules plus the checks that do not need a GPU or a model.
+#
+# The last step pulls the upstream RepoRules checker and compares it with the
+# vendored copy, so a stale checker fails CI instead of drifting silently.
+# Update the copy from a RepoRules checkout:
+#   python repo_rules.py sync --root <this repo> --hook
+
+name: hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check repository rules
+        run: python3 scripts/repo_rules.py check --config repo-rules.json
+      - uses: actions/checkout@v7
+        with:
+          repository: yanxijian/RepoRules
+          path: .repo-rules
+      - name: Check vendored checker is current
+        run: python3 .repo-rules/repo_rules.py sync --root . --hook --check
+
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: |
+          for file in index.js client.js src/*.js scripts/*.js scripts/*.mjs; do
+            node --check "$file"
+          done
+      - name: Client symbol snapshot
+        run: node scripts/check-client.mjs
+      - name: Python worker syntax
+        run: python3 -m py_compile python/worker.py
