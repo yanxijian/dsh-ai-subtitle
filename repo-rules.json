@@ -103,6 +103,22 @@
       ],
       "pattern": "(Ã|Â|â€|ï¼|ã€)",
       "message": "mojibake: this file was rewritten through a wrong code page; re-save it as UTF-8"
+    },
+    {
+      "id": "unrelated-product",
+      "globs": [
+        "*.md"
+      ],
+      "pattern": "QQ|WeChat|Telegram|Slack|Discord",
+      "message": "do not name or compare with an unrelated product; describe this plugin only"
+    },
+    {
+      "id": "internal-workspace",
+      "globs": [
+        "*.md"
+      ],
+      "pattern": "D:\\\\Codes|codes-workspace|workspace\\.json",
+      "message": "this repository is public; do not reference the private workspace layout"
     }
   ],
   "headers": {
@@ -214,5 +230,78 @@
       "actions/setup-node": "v7"
     },
     "allow_sha": true
+  },
+  "docs": {
+    "globs": [
+      "*.md"
+    ],
+    "allow_marker": "doc-ok",
+    "forbid_emoji": true,
+    "sections": [
+      {
+        "path": "README.md",
+        "require": [
+          "功能",
+          "安装",
+          "界面",
+          "Agent 工具",
+          "数据与接口",
+          "运行时目录",
+          "命令行工具",
+          "已知限制",
+          "开发",
+          "许可"
+        ],
+        "order": true
+      },
+      {
+        "path": "README.en.md",
+        "require": [
+          "Features",
+          "Installation",
+          "Panel",
+          "Agent tools",
+          "Data and routes",
+          "Runtime directory",
+          "Command-line helpers",
+          "Limitations",
+          "Development",
+          "License"
+        ],
+        "order": true
+      },
+      {
+        "path": "README.ja.md",
+        "require": [
+          "機能",
+          "導入",
+          "パネル",
+          "エージェント向けツール",
+          "データと API",
+          "ランタイムのディレクトリ",
+          "コマンドラインツール",
+          "既知の制限",
+          "開発",
+          "ライセンス"
+        ],
+        "order": true
+      },
+      {
+        "path": "README.ko.md",
+        "require": [
+          "기능",
+          "설치",
+          "패널",
+          "에이전트 도구",
+          "데이터와 API",
+          "런타임 디렉터리",
+          "명령줄 도구",
+          "알려진 제한",
+          "개발",
+          "라이선스"
+        ],
+        "order": true
+      }
+    ]
   }
 }
