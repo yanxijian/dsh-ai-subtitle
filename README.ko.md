@@ -1,13 +1,12 @@
 # dsh-subtitle
 
-**한국어** · [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
-
+**한국어** · [简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 
 [![hygiene](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml/badge.svg)](https://github.com/yanxijian/dsh-subtitle/actions/workflows/hygiene.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:870a136a0709 -->
+<!-- translated-from: README.md sha256:fde2e5b592ac -->
 
 DeepSeek Harness 플러그인. **일본어 영상에서 일중 이중 언어 자막**을 만들고, 필요한 의존성(Python, ffmpeg, 모델)을 **스스로 설치**합니다.
 

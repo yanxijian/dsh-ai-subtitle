@@ -101,7 +101,7 @@
       "globs": [
         "*.md"
       ],
-      "pattern": "(\u00c3|\u00c2|\u00e2\u20ac|\u00ef\u00bc|\u00e3\u20ac)",
+      "pattern": "(Ã|Â|â€|ï¼|ã€)",
       "message": "mojibake: this file was rewritten through a wrong code page; re-save it as UTF-8"
     }
   ],
@@ -138,10 +138,10 @@
     ".github/workflows/hygiene.yml",
     "CHANGELOG.md",
     "LICENSE",
+    "README.en.md",
     "README.ja.md",
     "README.ko.md",
     "README.md",
-    "README.zh-CN.md",
     "client.js",
     "cordis.patch.yml",
     "docs/DETAIL.md",
@@ -165,7 +165,7 @@
     "languages": {
       "default": "README.md",
       "variants": [
-        "README.zh-CN.md",
+        "README.en.md",
         "README.ja.md",
         "README.ko.md"
       ],
@@ -187,7 +187,7 @@
   "readme_badges": {
     "files": [
       "README.md",
-      "README.zh-CN.md",
+      "README.en.md",
       "README.ja.md",
       "README.ko.md"
     ],
@@ -198,8 +198,8 @@
     ]
   },
   "about": {
-    "description": "Japanese video to bilingual JP/zh subtitles inside DeepSeek Harness: a self-installing ffmpeg + Python + Whisper runtime, cue editing and SRT export | 日语视频转中日双语字幕的 DeepSeek Harness 插件：自带 ffmpeg/Python/Whisper 运行时，可编辑 cue 并导出 SRT",
-    "order": "en-zh"
+    "description": "日语视频转中日双语字幕的 DeepSeek Harness 插件：自带 ffmpeg/Python/Whisper 运行时，可编辑 cue 并导出 SRT | Japanese video to bilingual JP/zh subtitles inside DeepSeek Harness: a self-installing ffmpeg + Python + Whisper runtime, cue editing and SRT export",
+    "order": "zh-en"
   },
   "comments": {
     "english": true
