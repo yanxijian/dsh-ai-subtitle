@@ -13,6 +13,9 @@ the reasoning is the part that does not survive in the code.
   contiguous-range, coverage and glossary validation, and `report` lists per-batch state
   with length and terminology outliers. Applying twice is idempotent and keeps a
   `cues.json.bak` copy.
+- Skipped ranges: `from-to|<skip>` marks opening music or sound effects. The cue keeps
+  covering its fragments, `buildRows` drops it from the SRT, and the editor shows it as
+  "跳过".
 - `glossary.json`: per-project `terms` (required Chinese rendering), `corrections`
   (deterministic Japanese rewrites for misheard names) and a `strict` mode.
 - `subtitle_glossary`: `show`, `export` (CSV with `type,jp,zh,note`, UTF-8 BOM for Excel) and

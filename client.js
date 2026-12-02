@@ -665,7 +665,15 @@ window.__ModuleLoader__.load({
       }
 
       const updateDraft = (index, field, value) => {
-        setDraft((current) => current.map((cue, position) => (position === index ? { ...cue, [field]: value } : cue)))
+        setDraft((current) =>
+          current.map((cue, position) => {
+            if (position !== index) return cue
+            // typing text over a skipped range turns it back into a normal cue
+            const next = { ...cue, [field]: value }
+            if ((field === 'jp' || field === 'zh') && String(value).trim()) delete next.skip
+            return next
+          }),
+        )
       }
 
       const saveEdits = async () => {
