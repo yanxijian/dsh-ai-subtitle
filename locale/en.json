@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Subtitle studio",
-    "description": "Japanese video to bilingual subtitles: installs its own ffmpeg, Python and Whisper runtime, picks the fastest download source, then transcribes, edits cues and exports SRT.",
+    "description": "Japanese video to bilingual subtitles: installs its own ffmpeg, Python and Whisper runtime, translates batches through the configured model with glossary and background hints, then edits cues and exports a video-named SRT.",
     "detail": "docs/DETAIL.md"
   }
 }

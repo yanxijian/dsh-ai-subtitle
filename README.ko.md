@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:b7c1d025a85a -->
+<!-- translated-from: README.md sha256:a490558a910c -->
 
 DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
@@ -114,6 +114,7 @@ DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정
 - **구간 단위 시각**: transformers 5.x와 kotoba-whisper의 `return_timestamps="word"`는 `IndexError`를 발생시키므로 프래그먼트마다 시작·종료 시각만 있고 단어 단위 시각은 없습니다.
 - **번역은 설정된 모델 사용**: DSH 모델 서비스를 호출하므로 추가 API key가 필요 없습니다.
   모델을 쓸 수 없으면 수동 붙여넣기로 전환할 수 있습니다.
+- **패널 언어**: 패널은 현재 중국어 간체만 지원합니다. 플러그인 진입점의 제목과 설명은 영어/중국어 두 가지입니다.
 - 첫 설치에 약 3 GB(CUDA 빌드와 모델)를 내려받으며 안정적인 회선이 필요합니다.
 
 ## 개발
