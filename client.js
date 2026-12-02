@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-03k'
+    const BUILD = 'ui-2026-12-05a'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const label = { font: 'inherit', padding: '6px 10px', borderRadius: 8, cursor: 'pointer' }
+    const label = { font: 'inherit', padding: '6px 10px', borderRadius: 8, cursor: 'pointer', minHeight: 32, boxSizing: 'border-box' }
     const button = { ...label, className: 'subs-btn', border: '1px solid ' + tokens.border, background: 'transparent', color: tokens.text }
     const primary = { ...button, className: 'subs-btn subs-btn-primary', borderColor: tokens.accent, color: tokens.accent, fontWeight: 600 }
     const dangerButton = { ...button, className: 'subs-btn subs-btn-danger', color: tokens.danger, borderColor: tokens.danger }
@@ -314,6 +314,85 @@ window.__ModuleLoader__.load({
       )
     }
 
+
+    /** Native <select> popups follow the OS theme, which breaks inside the dark panel. */
+    function RouteSelect({ value, options, onChange, placeholder }) {
+      const [open, setOpen] = useState(false)
+      const [rect, setRect] = useState(null)
+      const anchor = useRef(null)
+      const current = options.find((option) => option.value === value)
+
+      const toggle = () => {
+        if (!open && anchor.current) {
+          const box = anchor.current.getBoundingClientRect()
+          setRect({ left: box.left, top: box.bottom + 4, width: box.width })
+        }
+        setOpen(!open)
+      }
+
+      return h(
+        'div',
+        { style: { marginTop: 6, position: 'relative' } },
+        h(
+          'div',
+          {
+            ref: anchor,
+            onClick: toggle,
+            style: { ...input, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none' },
+          },
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, current ? current.label : placeholder || '选择模型'),
+          h('span', { style: { opacity: 0.6, fontSize: 10 } }, open ? '▲' : '▼'),
+        ),
+        open
+          ? h('div', { key: 'backdrop', style: { position: 'fixed', inset: 0, zIndex: 900 }, onClick: () => setOpen(false) })
+          : null,
+        open && rect
+          ? h(
+              'div',
+              {
+                key: 'menu',
+                style: {
+                  position: 'fixed',
+                  left: rect.left,
+                  top: rect.top,
+                  width: rect.width,
+                  maxHeight: 260,
+                  overflow: 'auto',
+                  zIndex: 1000,
+                  padding: 4,
+                  borderRadius: 8,
+                  border: '1px solid ' + tokens.border,
+                  background: 'var(--dsw-alias-bg-primary, #1b1f27)',
+                  boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
+                },
+              },
+              options.map((option) =>
+                h(
+                  'div',
+                  {
+                    key: option.value,
+                    onClick: () => {
+                      onChange(option.value)
+                      setOpen(false)
+                    },
+                    style: {
+                      padding: '8px 10px',
+                      fontSize: 12,
+                      borderRadius: 6,
+                      cursor: 'pointer',
+                      color: option.value === value ? tokens.accent : tokens.text,
+                      background: option.value === value ? 'var(--subs-hover, rgba(127,127,127,0.16))' : 'transparent',
+                      userSelect: 'none',
+                    },
+                  },
+                  option.label,
+                ),
+              ),
+            )
+          : null,
+      )
+    }
+
     /** A render error must never take the host page down with it. */
     class Boundary extends React.Component {
       constructor(props) {
@@ -364,12 +443,35 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState('')
       const [projects, setProjects] = useState([])
       const [detail, setDetail] = useState(null)
+      const [review, setReview] = useState(null)
+      const [llmRoute, setLlmRoute] = useState(null)
+      const [translateBusy, setTranslateBusy] = useState(false)
+      const [translateJobId, setTranslateJobId] = useState('')
+      const [translateNotice, setTranslateNotice] = useState('')
+      const [hints, setHints] = useState({ tags: [], note: '' })
+      const [tagDraft, setTagDraft] = useState('')
+      const [contextDialog, setContextDialog] = useState(false)
+      const [glossaryInfo, setGlossaryInfo] = useState(null)
+      const [glossaryText, setGlossaryText] = useState('')
+      const [proofread, setProofread] = useState(true)
+      const [feedbackDraft, setFeedbackDraft] = useState({})
+      const [batchNote, setBatchNote] = useState('')
+      const [reviewBatch, setReviewBatch] = useState(null)
+      const [reviewInput, setReviewInput] = useState('')
+      const [reviewAllowEmpty, setReviewAllowEmpty] = useState(false)
       const [cueSource, setCueSource] = useState('')
       const [showHidden, setShowHidden] = useState(false)
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState([])
       const [runtimeOpen, setRuntimeOpen] = useState(false)
       const [picker, setPicker] = useState(null)
+      const [recent, setRecent] = useState({ files: [], dirs: [] })
+      const [recentOpen, setRecentOpen] = useState(false)
+      const [pickerTarget, setPickerTarget] = useState('install')
+      const [projectsInfo, setProjectsInfo] = useState(null)
+      const [projectsDialog, setProjectsDialog] = useState(false)
+      const [projectsDraft, setProjectsDraft] = useState('')
+      const [projectsMove, setProjectsMove] = useState(true)
       const [places, setPlaces] = useState([])
       const lastDir = useRef('')
       const [componentDialog, setComponentDialog] = useState('')
@@ -404,6 +506,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         mounted.current = true
         refresh()
+        loadProjectsInfo()
         const timer = setInterval(refresh, 5000)
         trace('body:mounted')
         return () => {
@@ -438,7 +541,7 @@ window.__ModuleLoader__.load({
         refresh()
       }
 
-      const KIND_LABEL = { install: '安装', transcribe: '转写' }
+      const KIND_LABEL = { install: '安装', transcribe: '转写', translate: '翻译' }
       const STATUS_LABEL = { running: '进行中', done: '完成', failed: '失败', cancelled: '已取消' }
       const PHASE_LABEL = {
         starting: '准备',
@@ -454,18 +557,82 @@ window.__ModuleLoader__.load({
         audio: '音频',
         asr: '识别',
         post: '整理',
+        translate: '翻译',
         done: '完成',
       }
 
-      const browseFor = async (mode, startDir) => {
+      const applyPick = (target, chosen) => {
+        if (target === 'projects') setProjectsDraft(chosen)
+        else if (target === 'media') setMedia(chosen)
+        else setInstallDir(chosen)
+      }
+
+      const browseFor = async (mode, startDir, target = 'install') => {
         const result = await callApi('/fs/pick', { method: 'POST', body: JSON.stringify({ mode }) })
         if (result && result.path) {
-          if (mode === 'dir') setInstallDir(result.path)
-          else setMedia(result.path)
+          applyPick(target, result.path)
           return
         }
         if (result && result.canceled) return
+        setPickerTarget(target)
         openPicker(mode, startDir)
+      }
+
+      const openProjectsFolder = async () => {
+        const dir = projectsInfo ? projectsInfo.projectsDir : ''
+        const result = await callApi('/open-folder', { method: 'POST', body: JSON.stringify({ dir }) })
+        if (result.error) setNotice('打开失败：' + result.error)
+      }
+
+      const loadProjectsInfo = async () => {
+        const info = await callApi('/settings')
+        if (!info.error) setProjectsInfo(info)
+      }
+
+      const openProjectsDialog = async () => {
+        const info = await callApi('/settings')
+        if (info.error) {
+          setNotice('读取设置失败：' + info.error)
+          return
+        }
+        setProjectsInfo(info)
+        setProjectsDraft(info.projectsDir || info.defaultDir)
+        setProjectsMove(true)
+        setProjectsDialog(true)
+      }
+
+      const saveProjectsDir = async () => {
+        if (!projectsDraft.trim()) return
+        const result = await callApi('/settings/projects', {
+          method: 'POST',
+          body: JSON.stringify({ dir: projectsDraft.trim(), move: projectsMove }),
+        })
+        if (result.error) {
+          setNotice('切换失败：' + result.error)
+          return
+        }
+        const parts = ['项目目录已切换到 ' + result.projectsDir]
+        if (projectsMove) parts.push('已移动 ' + result.moved + ' 个项目')
+        if (result.failed && result.failed.length) parts.push('未移动：' + result.failed.join('、'))
+        setNotice(parts.join('，'))
+        setProjectsDialog(false)
+        setDetail(null)
+        setEditing(false)
+        refresh()
+        loadProjectsInfo()
+      }
+
+      const clearTasks = async () => {
+        const result = await callApi('/job/clear', { method: 'POST', body: '{}' })
+        if (result.error) setNotice('清空失败：' + result.error)
+        else if (!result.removed) setNotice('没有可清空的任务')
+        refresh()
+      }
+
+      const removeTask = async (id) => {
+        const result = await callApi('/job/remove', { method: 'POST', body: JSON.stringify({ id }) })
+        if (result.error || !result.ok) setNotice('删除失败：任务仍在运行或不存在')
+        refresh()
       }
 
       const cancelTask = async (id) => {
@@ -503,6 +670,9 @@ window.__ModuleLoader__.load({
           const list = await callApi('/fs/places')
           if (Array.isArray(list.places)) setPlaces(list.places)
         }
+        const info = await callApi('/recent')
+        if (!info.error) setRecent({ files: info.files || [], dirs: info.dirs || [] })
+        setRecentOpen(false)
         loadDir(mode, initial)
       }
 
@@ -511,7 +681,7 @@ window.__ModuleLoader__.load({
           loadDir(mode, entry.path)
           return
         }
-        setMedia(entry.path)
+        applyPick('media', entry.path)
         setPicker(null)
       }
 
@@ -623,6 +793,219 @@ window.__ModuleLoader__.load({
         refresh()
       }
 
+      const reviewLabel = (progress) => {
+        if (!progress || progress.batches === 0) return null
+        if (progress.translated >= progress.batches) return h('span', { style: { color: tokens.ok } }, '已翻译')
+        if (progress.translated === 0) return h('span', { style: { color: tokens.warn } }, '待翻译')
+        return h('span', null, '翻译 ' + progress.translated + '/' + progress.batches + ' 批')
+      }
+
+      const exportProject = async (dir) => {
+        const result = await callApi('/export', { method: 'POST', body: JSON.stringify({ dir }) })
+        if (result.error) {
+          setNotice('导出失败：' + result.error)
+          return
+        }
+        setNotice('已导出 ' + result.stats.cues + ' 条字幕：' + result.out)
+        refresh()
+      }
+
+      const loadRoute = async () => {
+        const result = await callApi('/llm/route')
+        if (!result.error) setLlmRoute(result)
+      }
+
+      const chooseRoute = async (value) => {
+        if (!detail || !value) return
+        const separator = value.indexOf('/')
+        const provider = value.slice(0, separator)
+        const model = value.slice(separator + 1)
+        await callApi('/llm/route', { method: 'POST', body: JSON.stringify({ dir: detail.dir, provider, model }) })
+        setLlmRoute((current) => (current ? { ...current, active: { provider, model } } : { providers: [], active: { provider, model } }))
+      }
+
+      const translateNow = async (all) => {
+        if (!detail) return
+        setTranslateBusy(true)
+        setTranslateNotice('翻译中…')
+        try {
+          const payload = { dir: detail.dir, mode: proofread ? 'proofread' : 'translate' }
+          if (all) payload.all = true
+          else if (reviewBatch) payload.batch = reviewBatch.batch
+          if (llmRoute && llmRoute.active) {
+            payload.provider = llmRoute.active.provider
+            payload.model = llmRoute.active.model
+          }
+          const result = await callApi('/review/translate', { method: 'POST', body: JSON.stringify(payload) })
+          if (result.error) {
+            setNotice('翻译失败：' + result.error)
+            return
+          }
+          if (result.jobId) {
+            setTranslateJobId(result.jobId)
+            setNotice('开始翻译：共 ' + result.total + ' 批')
+            setTranslateNotice('准备中…')
+            const dir = detail.dir
+            for (let tick = 0; tick < 900; tick += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 2000))
+              const job = await callApi('/job?id=' + encodeURIComponent(result.jobId))
+              if (job.error) {
+                setNotice('翻译任务：' + job.error)
+                break
+              }
+              if (job.status === 'done') {
+                setNotice('翻译完成')
+                break
+              }
+              if (job.status === 'failed') {
+                setNotice('翻译失败：' + (job.error || '未知错误'))
+                break
+              }
+              if (job.status === 'cancelled') {
+                setNotice('翻译已取消')
+                break
+              }
+              setNotice('翻译中：' + (job.msg || job.pct + '% ' + (job.phase || '')))
+              setTranslateNotice(job.msg || '翻译中…')
+            }
+            setTranslateJobId('')
+            await loadReview(dir)
+            refresh()
+            return
+          }
+          setNotice('已翻译批次 ' + result.batch + '（' + result.route + '），写入 ' + result.cues + ' 条' + (result.jpChanged ? '，校正日文 ' + result.jpChanged + ' 条' : ''))
+          setFeedbackDraft({})
+          setBatchNote('')
+          await openProject(detail)
+        } finally {
+          setTranslateBusy(false)
+          setTranslateNotice('')
+        }
+      }
+
+      const saveFeedbackAndRetranslate = async () => {
+        if (!detail || !reviewBatch) return
+        const batch = reviewBatch.batch
+        for (const [range, note] of Object.entries(feedbackDraft)) {
+          if (!note.trim()) continue
+          await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir: detail.dir, batch, range, note }) })
+        }
+        if (batchNote.trim()) {
+          await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir: detail.dir, batch, note: batchNote }) })
+        }
+        setBatchNote('')
+        await translateNow(false)
+      }
+
+      const loadHints = async (dir) => {
+        const result = await callApi('/hints?dir=' + encodeURIComponent(dir))
+        if (!result.error) setHints({ tags: result.tags || [], note: result.note || '' })
+      }
+
+      const loadGlossaryInfo = async (dir) => {
+        const result = await callApi('/glossary?dir=' + encodeURIComponent(dir))
+        if (!result.error) setGlossaryInfo(result.glossary)
+      }
+
+      const openContextDialog = async () => {
+        if (!detail) return
+        await loadGlossaryInfo(detail.dir)
+        setContextDialog(true)
+      }
+
+      const saveContext = async () => {
+        if (!detail) return
+        const result = await callApi('/hints', {
+          method: 'POST',
+          body: JSON.stringify({ dir: detail.dir, tags: hints.tags, note: hints.note }),
+        })
+        if (result.error) {
+          setNotice('保存失败：' + result.error)
+          return
+        }
+        setHints(result.hints)
+        setNotice('背景与标签已保存，下一次翻译会带上')
+      }
+
+      const addTag = () => {
+        const tag = tagDraft.trim()
+        if (!tag) return
+        if (!hints.tags.includes(tag)) setHints({ ...hints, tags: [...hints.tags, tag].slice(0, 20) })
+        setTagDraft('')
+      }
+
+      const importGlossary = async () => {
+        if (!detail) return
+        if (!glossaryText.trim()) {
+          setNotice('请先粘贴 CSV 内容')
+          return
+        }
+        const result = await callApi('/glossary/import', {
+          method: 'POST',
+          body: JSON.stringify({ dir: detail.dir, text: glossaryText }),
+        })
+        if (result.error) {
+          setNotice('导入失败：' + result.error)
+          return
+        }
+        setGlossaryText('')
+        await loadGlossaryInfo(detail.dir)
+        setNotice('术语表已导入：新增 ' + result.summary.added + '，更新 ' + result.summary.updated)
+      }
+
+      const exportGlossary = async () => {
+        if (!detail) return
+        const result = await callApi('/glossary/export', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
+        if (result.error) {
+          setNotice('导出失败：' + result.error)
+          return
+        }
+        setNotice('已导出 CSV：' + result.path)
+      }
+
+      const loadReview = async (dir, batchId) => {
+        const status = await callApi('/review/status?dir=' + encodeURIComponent(dir))
+        if (status.error) {
+          setReview(null)
+          setReviewBatch(null)
+          return
+        }
+        setReview(status)
+        const wanted = batchId || status.next
+        if (!wanted) {
+          setReviewBatch(null)
+          return
+        }
+        const got = await callApi('/review/next?dir=' + encodeURIComponent(dir) + '&batch=' + encodeURIComponent(wanted))
+        setReviewBatch(got.error || got.done ? null : got)
+      }
+
+      const applyReview = async () => {
+        if (!detail || !reviewBatch) return
+        const result = await callApi('/review/apply', {
+          method: 'POST',
+          body: JSON.stringify({ dir: detail.dir, batch: reviewBatch.batch, lines: reviewInput, allowEmpty: reviewAllowEmpty }),
+        })
+        if (result.error) {
+          setNotice('应用失败：' + result.error)
+          return
+        }
+        const skipped = result.skipped ? `，跳過 ${result.skipped} 段` : ''
+        setNotice(`已应用批次 ${result.batch}：写入 ${result.cues} 条${skipped}`)
+        setReviewInput('')
+        await openProject(detail)
+      }
+
+      const copyBatch = async () => {
+        if (!reviewBatch) return
+        try {
+          await navigator.clipboard.writeText(reviewBatch.lines)
+          setNotice('已复制批次 ' + reviewBatch.batch + '，粘贴给模型即可')
+        } catch {
+          setNotice('浏览器不允许写剪贴板，请手动选择下方文本复制')
+        }
+      }
+
       const openProject = async (project) => {
         const next = await callApi('/project?dir=' + encodeURIComponent(project.dir))
         if (next.error) {
@@ -632,6 +1015,14 @@ window.__ModuleLoader__.load({
         setDetail(next)
         setEditing(false)
         setDraft(Array.isArray(next.cueList) ? next.cueList.map((cue) => ({ ...cue })) : [])
+        setReviewInput('')
+        setReviewBatch(null)
+        setReview(null)
+        setFeedbackDraft({})
+        setBatchNote('')
+        loadRoute()
+        loadHints(next.dir)
+        loadReview(next.dir)
       }
 
       const togglePin = async (project) => {
@@ -698,14 +1089,14 @@ window.__ModuleLoader__.load({
 
       const importCues = async () => {
         if (!detail || !cueSource.trim()) {
-          setNotice('请先选择项目并填写 cues.json 的绝对路径')
+          setNotice('请先选择项目并填写字幕内容文件的绝对路径')
           return
         }
         const result = await callApi('/import-cues', {
           method: 'POST',
           body: JSON.stringify({ dir: detail.dir, from: cueSource.trim() }),
         })
-        setNotice(result.error ? '导入失败：' + result.error : '已导入 cues.json')
+        setNotice(result.error ? '导入失败：' + result.error : '已导入字幕内容')
         openProject(detail)
       }
 
@@ -809,7 +1200,9 @@ window.__ModuleLoader__.load({
         setDraft((current) => current.map((cue) => ({ from: cue.from, to: cue.to, jp: cue.jp, zh: cue.zh })))
       }
 
-      const small = { ...button, padding: '2px 7px', fontSize: 11 }
+      const small = { ...button, padding: '2px 7px', fontSize: 11, minHeight: 26 }
+    /** Between the tiny inline buttons and the main toolbar actions. */
+    const medium = { ...button, padding: '4px 10px', fontSize: 12, minHeight: 30 }
 
       return h(
         'div',
@@ -986,7 +1379,14 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { ...card } },
-          h('div', { style: sectionTitle }, '任务'),
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 } },
+            h('div', { style: sectionTitle }, '任务'),
+            jobs.some((job) => job.status !== 'running')
+              ? h(B, { style: medium, onClick: clearTasks }, '清空已结束')
+              : null,
+          ),
           jobs.length === 0
             ? h('div', { style: { ...code, marginTop: 4 } }, '暂无任务')
             : jobs.map((job) =>
@@ -1006,11 +1406,12 @@ window.__ModuleLoader__.load({
                       { style: { display: 'flex', gap: 6, alignItems: 'center' } },
                       h('span', { style: code }, job.pct + '% ' + (PHASE_LABEL[job.phase] || job.phase || '')),
                       job.status === 'running'
-                        ? h(B, { style: small, onClick: () => cancelTask(job.id) }, '取消')
-                        : null,
+                        ? h(B, { style: medium, onClick: () => cancelTask(job.id) }, '取消')
+                        : h(B, { style: medium, onClick: () => removeTask(job.id) }, '删除'),
                     ),
                   ),
                   h(Progress, { pct: job.pct, status: job.status }),
+                  job.msg ? h('div', { style: { ...code, marginTop: 4 } }, job.msg) : null,
                   job.error ? h('div', { style: { ...code, color: tokens.danger, marginTop: 8 } }, job.error) : null,
                   job.projectDir ? h('div', { style: { ...code, marginTop: 4 } }, job.projectDir) : null,
                 ),
@@ -1026,10 +1427,21 @@ window.__ModuleLoader__.load({
             h('div', { style: sectionTitle }, '项目'),
             h(
               'label',
-              { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
+              { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted }, title: '只从列表移除、文件仍保留的项目会出现在这里，可以再恢复' },
               h('input', { type: 'checkbox', checked: showHidden, onChange: (event) => setShowHidden(event.target.checked) }),
-              '显示已隐藏',
+              '显示已移除的项目',
             ),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' } },
+            h(
+              'span',
+              { style: { ...code, fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', userSelect: 'text' } },
+              projectsInfo ? projectsInfo.projectsDir : '项目目录读取中…',
+            ),
+            h(B, { style: medium, onClick: openProjectsDialog }, '更改目录'),
+            h(B, { style: medium, onClick: openProjectsFolder }, '打开目录'),
           ),
           visibleProjects.length === 0
             ? h('div', { style: code }, '还没有项目，先在下面转写一个视频')
@@ -1050,6 +1462,15 @@ window.__ModuleLoader__.load({
                         },
                         project.name,
                       ),
+                      project.review && project.review.translated < project.review.batches
+                        ? h(B, {
+                            style: { ...primary, padding: '4px 10px', flex: '0 0 auto' },
+                            onClick: () => openProject(project),
+                          }, project.review.translated === 0 ? '开始翻译' : '继续翻译')
+                        : h(B, {
+                            style: { ...medium, flex: '0 0 auto' },
+                            onClick: () => exportProject(project.dir),
+                          }, '导出'),
                       h(B, {
                         style: { ...button, padding: '6px 8px' },
                         title: project.pinned ? '取消置顶' : '置顶',
@@ -1065,16 +1486,17 @@ window.__ModuleLoader__.load({
                             style: { ...button, padding: '6px 8px' },
                             title: '恢复显示',
                             onClick: () => restoreProject(project),
-                          }, '恢复')
+                          }, '恢复到列表')
                         : null,
                     ),
                     h(
                       'div',
-                      { style: { ...code, display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                      h('span', null, project.fragments + ' 段'),
-                      h('span', null, project.cues + ' cue'),
+                      { style: { ...code, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                      h('span', null, project.fragments + ' 句'),
+                      h('span', null, project.cues + ' 条字幕'),
+                      reviewLabel(project.review),
                       project.srt ? h('span', null, 'SRT') : null,
-                      project.hidden ? h('span', { style: { color: tokens.danger } }, '已隐藏') : null,
+                      project.hidden ? h('span', { style: { color: tokens.danger } }, '已从列表移除') : null,
                     ),
                   ),
                 ),
@@ -1095,13 +1517,22 @@ window.__ModuleLoader__.load({
                 h(B, { key: 'close', style: quietButton, onClick: () => { setDetail(null); setEditing(false) } }, '关闭'),
               ],
               children: [
+                h(
+                  'div',
+                  { key: 'stepper', style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8, fontSize: 12, color: tokens.muted, flexWrap: 'wrap' } },
+                  h('span', { style: { color: tokens.ok } }, '① 转写 ✓'),
+                  h('span', null, '→'),
+                  h('span', { style: review && review.translated >= review.batches ? { color: tokens.ok } : { color: tokens.text } }, review ? '② 翻译 ' + review.translated + '/' + review.batches + ' 批' : '② 翻译 …'),
+                  h('span', null, '→'),
+                  h('span', null, '③ 导出字幕'),
+                ),
                 detail.errors && detail.errors.length
                   ? h('div', { key: 'errors', style: { ...code, color: tokens.danger, marginBottom: 8 } }, detail.errors.join('；'))
                   : null,
                 h(
                   'div',
                   { key: 'toolbar', style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                  h(B, { style: primary, onClick: exportSrt }, '导出 SRT'),
+                  h(B, { style: primary, onClick: exportSrt }, '导出字幕'),
                   h(B,
                     {
                       style: editing ? primary : button,
@@ -1111,21 +1542,145 @@ window.__ModuleLoader__.load({
                       },
                       disabled: !detail.cueList || detail.cueList.length === 0,
                     },
-                    editing ? '取消编辑' : '编辑 cue',
+                    editing ? '取消修改' : '逐条修改',
                   ),
                   editing
                     ? h(B, { style: primary, onClick: saveEdits }, '保存修改')
                     : h(B, { style: button, onClick: () => openProject(detail) }, '刷新'),
                   editing ? h(B, { style: quietButton, onClick: resetTimes }, '全部恢复自动时间') : null,
                 ),
+                !editing && review && review.batches > 0 && review.translated < review.batches
+                  ? h(
+                      'div',
+                      { key: 'review', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
+                      h(
+                        'div',
+                        { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                        h('div', { style: sectionTitle }, '自动翻译 · 第 ' + (reviewBatch ? reviewBatch.batch.replace('-', '–') : '…') + ' 句'),
+                        h('span', { style: code }, llmRoute && llmRoute.active ? llmRoute.active.provider + '/' + llmRoute.active.model : '模型解析中…'),
+                        h(B, { style: medium, onClick: loadRoute }, '刷新模型'),
+                      ),
+                      llmRoute && llmRoute.providers && llmRoute.providers.length > 0
+                        ? h(RouteSelect, {
+                            value: llmRoute.active ? llmRoute.active.provider + '/' + llmRoute.active.model : '',
+                            placeholder: '选择模型',
+                            options: llmRoute.providers.flatMap((provider) =>
+                              provider.models.map((model) => ({
+                                value: provider.id + '/' + model,
+                                label: provider.name + ' · ' + model,
+                              })),
+                            ),
+                            onChange: chooseRoute,
+                          })
+                        : null,
+                      h(
+                        'div',
+                        { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                        hints.tags.length > 0
+                          ? hints.tags.map((tag) => h('span', { key: tag, style: { ...small, cursor: 'default', padding: '2px 8px', opacity: 0.9 } }, '#' + tag))
+                          : h('span', { style: { ...code, marginRight: 4 } }, '未设置背景标签'),
+                        h(B, { style: medium, onClick: openContextDialog }, '背景与术语'),
+                      ),
+                      h(
+                        'div',
+                        { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                        h(B, { style: primary, onClick: () => translateNow(false), disabled: translateBusy || !reviewBatch }, translateBusy ? translateNotice || '翻译中…' : '自动翻译本批'),
+                        h(B, { style: button, onClick: () => translateNow(true), disabled: translateBusy }, '自动翻译全部剩余'),
+                        translateJobId
+                          ? h(B, {
+                              style: dangerButton,
+                              onClick: async () => {
+                                await callApi('/job/cancel', { method: 'POST', body: JSON.stringify({ id: translateJobId }) })
+                                setNotice('已请求取消翻译')
+                              },
+                            }, '停止翻译')
+                          : null,
+                        h(B, { style: small, onClick: () => loadReview(detail.dir) }, '刷新进度'),
+                        h(
+                          'label',
+                          { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
+                          h('input', { type: 'checkbox', checked: proofread, onChange: (event) => setProofread(event.target.checked) }),
+                          '同时校正日文识别',
+                        ),
+                      ),
+                      reviewBatch && reviewBatch.cues && reviewBatch.cues.length > 0
+                        ? h(
+                            'div',
+                            { style: { marginTop: 10 } },
+                            h('div', { style: sectionTitle }, '这一段的结果与意见'),
+                            reviewBatch.cues.map((cue) =>
+                              h(
+                                'div',
+                                { key: cue.from + '-' + cue.to, style: { padding: '6px 0', borderTop: '1px solid ' + tokens.border } },
+                                h('div', { style: code }, cue.from + '-' + cue.to + (cue.skip ? ' · 跳过' : '')),
+                                h('div', null, cue.jp),
+                                h('div', { style: { color: tokens.muted } }, cue.zh || '（空）'),
+                                h('input', {
+                                  style: { ...input, marginTop: 4, fontSize: 11 },
+                                  placeholder: '对这一条的意见，例如：称呼应译成“老板”',
+                                  value: feedbackDraft[cue.from + '-' + cue.to] || '',
+                                  onChange: (event) => setFeedbackDraft({ ...feedbackDraft, [cue.from + '-' + cue.to]: event.target.value }),
+                                }),
+                              ),
+                            ),
+                            h('input', {
+                              style: { ...input, marginTop: 8, fontSize: 11 },
+                              placeholder: '整批意见（可选）',
+                              value: batchNote,
+                              onChange: (event) => setBatchNote(event.target.value),
+                            }),
+                            h(
+                              'div',
+                              { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                              h(B, { style: button, onClick: saveFeedbackAndRetranslate, disabled: translateBusy }, '保存意见并重译本批'),
+                              h(B, { style: small, onClick: () => { setFeedbackDraft({}); setBatchNote('') } }, '清空意见'),
+                            ),
+                          )
+                        : null,
+                      h(
+                        'details',
+                        { style: { marginTop: 10 } },
+                        h('summary', { style: { cursor: 'pointer', fontSize: 11, color: tokens.muted } }, '手动：复制批次 / 粘贴模型结果'),
+                        h('textarea', {
+                          readOnly: true,
+                          value: reviewBatch ? reviewBatch.lines : '',
+                          onFocus: (event) => event.target.select(),
+                          style: { ...input, height: 110, fontSize: 11, marginTop: 6, fontFamily: 'ui-monospace, monospace' },
+                        }),
+                        h('div', { style: { display: 'flex', gap: 6, marginTop: 6 } }, h(B, { style: small, onClick: copyBatch, disabled: !reviewBatch }, '复制本批')),
+                        h('textarea', {
+                          placeholder: '粘贴 from-to|jp|zh 行',
+                          value: reviewInput,
+                          onChange: (event) => setReviewInput(event.target.value),
+                          style: { ...input, height: 100, fontSize: 11, marginTop: 6, fontFamily: 'ui-monospace, monospace' },
+                        }),
+                        h(
+                          'div',
+                          { style: { display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' } },
+                          h(B, { style: primary, onClick: applyReview, disabled: !reviewBatch || !reviewInput.trim() }, '应用本批'),
+                          h(
+                            'label',
+                            { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
+                            h('input', { type: 'checkbox', checked: reviewAllowEmpty, onChange: (event) => setReviewAllowEmpty(event.target.checked) }),
+                            '允许空中文',
+                          ),
+                        ),
+                      ),
+                    )
+                  : h(
+                      'div',
+                      { key: 'review-done', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
+                      h('div', { style: { ...code, color: review && review.batches > 0 ? tokens.ok : tokens.muted, marginBottom: 8 } }, review && review.batches > 0 ? '已全部翻译完成，可以导出字幕了' : '还没有字幕内容，点上面的「自动翻译本批」开始'),
+                      h(B, { style: primary, onClick: exportSrt }, '导出字幕'),
+                    ),
                 h('input', {
                   key: 'import',
                   style: { ...input, marginTop: 8 },
                   value: cueSource,
-                  placeholder: '可选：外部 cues.json 绝对路径（导入 AI 校对结果）',
+                  placeholder: '高级：从文件导入字幕内容（cues.json 绝对路径）',
                   onChange: (event) => setCueSource(event.target.value),
                 }),
-                h(B, { key: 'import-btn', style: { ...button, marginTop: 6 }, onClick: importCues }, '导入 cues.json'),
+                h(B, { key: 'import-btn', style: { ...button, marginTop: 6 }, onClick: importCues }, '从文件导入'),
                 editing
                   ? h(
                       'div',
@@ -1137,11 +1692,12 @@ window.__ModuleLoader__.load({
                           h(
                             'div',
                             { style: code },
-                            '#' + (index + 1) + ' · ' + Number(cue.start).toFixed(2) + 's → ' + Number(cue.end).toFixed(2) + 's · 片段 ' + cue.from + '-' + cue.to + (cue.fixed ? ' · 手动时间' : ''),
+                            '#' + (index + 1) + ' · ' + Number(cue.start).toFixed(2) + 's → ' + Number(cue.end).toFixed(2) + 's · 第 ' + cue.from + (cue.to > cue.from ? '–' + cue.to : '') + ' 句' + (cue.fixed ? ' · 手动时间' : '') + (cue.skip ? ' · 已删除（不显示）' : ''),
                           ),
                           h('input', {
                             style: { ...input, marginTop: 4 },
                             value: cue.jp,
+                            placeholder: cue.skip ? '已删除，不显示在字幕里' : '',
                             onChange: (event) => updateDraft(index, 'jp', event.target.value),
                           }),
                           h('input', {
@@ -1157,7 +1713,12 @@ window.__ModuleLoader__.load({
                             h(B, { style: small, onClick: () => nudgeTime(index, 'end', -0.1) }, '终点 −0.1'),
                             h(B, { style: small, onClick: () => nudgeTime(index, 'end', 0.1) }, '终点 +0.1'),
                             h(B, { style: small, onClick: () => splitCue(index) }, '拆分'),
-                            h(B, { style: small, disabled: index === draft.length - 1, onClick: () => mergeNext(index) }, '与下一条合并'),
+                          h(B, { style: small, disabled: index === draft.length - 1, onClick: () => mergeNext(index) }, '与下一条合并'),
+                          h(
+                            B,
+                            { style: cue.skip ? small : dangerButton, onClick: () => setDraft((current) => current.map((item, i) => (i === index ? { ...item, skip: !item.skip } : item))) },
+                            cue.skip ? '恢复' : '删除',
+                          ),
                           ),
                         ),
                       ),
@@ -1190,6 +1751,55 @@ window.__ModuleLoader__.load({
               inlineActions: true,
               onClose: () => setPicker(null),
               children: [
+                (recent.files.length > 0 || recent.dirs.length > 0)
+                  ? h(
+                      'div',
+                      { key: 'recent', style: { marginBottom: 8 } },
+                      h(
+                        B,
+                        {
+                          style: { ...medium, width: '100%', textAlign: 'left', justifyContent: 'flex-start' },
+                          onClick: () => setRecentOpen(!recentOpen),
+                        },
+                        (recentOpen ? '▾ ' : '▸ ') + '最近使用（' + recent.files.length + ' 个文件 / ' + recent.dirs.length + ' 个文件夹）',
+                      ),
+                      recentOpen
+                        ? h(
+                            'div',
+                            { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
+                            picker.mode === 'file'
+                              ? recent.files.map((entry) =>
+                                  h(
+                                    B,
+                                    {
+                                      key: entry,
+                                      title: entry,
+                                      style: { ...small, width: '100%', textAlign: 'left', justifyContent: 'flex-start', fontSize: 12, height: 30, padding: '0 10px' },
+                                      onClick: () => {
+                                        applyPick('media', entry)
+                                        setPicker(null)
+                                      },
+                                    },
+                                    '🎬 ' + entry.split(/[\\/]/).pop(),
+                                  ),
+                                )
+                              : null,
+                            recent.dirs.map((entry) =>
+                              h(
+                                B,
+                                {
+                                  key: entry,
+                                  title: entry,
+                                  style: { ...small, width: '100%', textAlign: 'left', justifyContent: 'flex-start', fontSize: 12, height: 30, padding: '0 10px' },
+                                  onClick: () => loadDir(picker.mode, entry),
+                                },
+                                '📁 ' + entry,
+                              ),
+                            ),
+                          )
+                        : null,
+                    )
+                  : null,
                 places.length > 0
                   ? h(
                       'div',
@@ -1253,10 +1863,129 @@ window.__ModuleLoader__.load({
               ],
               actions: [
                 picker.mode === 'dir'
-                  ? h(B, { key: 'choose', style: primary, onClick: () => { setInstallDir(picker.dir); setPicker(null) } }, '选择当前文件夹')
+                  ? h(B, { key: 'choose', style: primary, onClick: () => { applyPick(pickerTarget, picker.dir); setPicker(null) } }, '选择当前文件夹')
                   : null,
                 h(B, { key: 'cancel', style: quietButton, onClick: () => setPicker(null) }, '取消'),
               ].filter(Boolean),
+            })
+          : null,
+
+        contextDialog
+          ? h(Modal, {
+              title: '背景与术语',
+              subtitle: '标签和说明会随每次翻译一起交给模型；术语表用于统一人名与专有名词',
+              width: 'min(720px, 94vw)',
+              height: '78vh',
+              onClose: () => setContextDialog(false),
+              children: [
+                h('div', { key: 'h1', style: sectionTitle }, '背景标签'),
+                h(
+                  'div',
+                  { key: 'tags', style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
+                  hints.tags.length > 0
+                    ? hints.tags.map((tag) =>
+                        h(
+                          B,
+                          {
+                            key: tag,
+                            style: { ...small, padding: '3px 8px' },
+                            title: '点击移除',
+                            onClick: () => setHints({ ...hints, tags: hints.tags.filter((item) => item !== tag) }),
+                          },
+                          '#' + tag + ' ×',
+                        ),
+                      )
+                    : h('span', { style: { ...code, opacity: 0.7 } }, '还没有标签，例如「声优节目」「广播」「游戏实况」'),
+                ),
+                h(
+                  'div',
+                  { key: 'tagbar', style: { display: 'flex', gap: 6, marginTop: 8 } },
+                  h('input', {
+                    style: input,
+                    value: tagDraft,
+                    placeholder: '输入标签后回车或点「添加」',
+                    onChange: (event) => setTagDraft(event.target.value),
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') addTag()
+                    },
+                  }),
+                  h(B, { style: button, onClick: addTag }, '添加'),
+                ),
+                h('div', { key: 'h2', style: { ...sectionTitle, marginTop: 14 } }, '说明'),
+                h('textarea', {
+                  key: 'note',
+                  style: { ...input, height: 80, marginTop: 6, fontSize: 12 },
+                  value: hints.note,
+                  placeholder: '例如：这是声优的生放送，称呼要口语化，第三人称用「她」',
+                  onChange: (event) => setHints({ ...hints, note: event.target.value }),
+                }),
+                h(
+                  'div',
+                  { key: 'savebar', style: { display: 'flex', gap: 6, marginTop: 8 } },
+                  h(B, { style: primary, onClick: saveContext }, '保存背景'),
+                ),
+                h('div', { key: 'h3', style: { ...sectionTitle, marginTop: 16 } }, '术语表（' + (glossaryInfo ? glossaryInfo.terms.length : 0) + ' 条）'),
+                glossaryInfo && glossaryInfo.terms.length > 0
+                  ? h(
+                      'div',
+                      { key: 'terms', style: { maxHeight: 160, overflow: 'auto', marginTop: 6 } },
+                      glossaryInfo.terms.map((term) =>
+                        h('div', { key: term.jp, style: { ...code, padding: '2px 0' } }, term.jp + ' → ' + term.zh),
+                      ),
+                    )
+                  : h('div', { key: 'noterms', style: { ...code, opacity: 0.7 } }, '还没有术语；可以粘贴 CSV 导入'),
+                h('textarea', {
+                  key: 'csv',
+                  style: { ...input, height: 90, marginTop: 8, fontSize: 11, fontFamily: 'ui-monospace, monospace' },
+                  value: glossaryText,
+                  placeholder: '粘贴 CSV：type,jp,zh,note（每行一条）',
+                  onChange: (event) => setGlossaryText(event.target.value),
+                }),
+                h(
+                  'div',
+                  { key: 'glossbar', style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                  h(B, { style: button, onClick: importGlossary }, '导入粘贴的术语'),
+                  h(B, { style: button, onClick: exportGlossary }, '导出 CSV'),
+                ),
+              ],
+              actions: [h(B, { key: 'close', style: quietButton, onClick: () => setContextDialog(false) }, '关闭')],
+            })
+          : null,
+
+        projectsDialog
+          ? h(Modal, {
+              title: '项目目录',
+              subtitle: '新项目会保存在这里，也可以把现有项目一起搬过去',
+              width: 'min(640px, 92vw)',
+              onClose: () => setProjectsDialog(false),
+              children: [
+                h('input', {
+                  key: 'dir',
+                  style: input,
+                  value: projectsDraft,
+                  placeholder: '例如 C:\\Users\\你\\Documents\\DshSubtitle\\projects',
+                  onChange: (event) => setProjectsDraft(event.target.value),
+                }),
+                h(
+                  'div',
+                  { key: 'bar', style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                  h(B, { style: button, onClick: () => browseFor('dir', projectsDraft, 'projects') }, '浏览…'),
+                  h(B, { style: small, onClick: () => setProjectsDraft(projectsInfo ? projectsInfo.defaultDir : '') }, '恢复默认（文档）'),
+                ),
+                h(
+                  'label',
+                  { key: 'move', style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 10, fontSize: 12, color: tokens.muted } },
+                  h('input', { type: 'checkbox', checked: projectsMove, onChange: (event) => setProjectsMove(event.target.checked) }),
+                  '把现有项目一起移动到新目录',
+                ),
+                projectsInfo && projectsInfo.legacyDir !== projectsInfo.projectsDir
+                  ? h('div', { key: 'hint', style: { ...code, marginTop: 8, fontSize: 11 } }, '旧目录仍在：' + projectsInfo.legacyDir)
+                  : null,
+              ],
+              actions: [
+                h(B, { key: 'save', style: primary, onClick: saveProjectsDir }, '保存'),
+                h(B, { key: 'cancel', style: quietButton, onClick: () => setProjectsDialog(false) }, '取消'),
+              ],
             })
           : null,
 
@@ -1268,7 +1997,7 @@ window.__ModuleLoader__.load({
               children: h(
                 'div',
                 { style: { fontSize: 12, color: tokens.muted, lineHeight: 1.6 } },
-                '「仅从列表移除」会保留磁盘上的音频、asr.json、cues.json 和字幕；「连本地文件一起删除」会删掉整个项目目录，无法撤销。',
+                '「仅从列表移除」会保留磁盘上的音频、转写结果和字幕文件；「连本地文件一起删除」会删掉整个项目目录，无法撤销。',
               ),
               actions: [
                 h(B, { key: 'ref', style: button, onClick: () => removeProject(deleteDialog.dir, 'reference') }, '仅从列表移除（保留文件）'),

@@ -14,7 +14,7 @@ export function loadCues(paths) {
  * Coverage must be contiguous. A single long fragment may be split into several
  * cues, which then repeat the same from=to index back to back; that is allowed.
  */
-export function validateCues(cues, total) {
+export function validateCues(cues, total, options = {}) {
   const errors = []
   if (cues.length === 0) return { ok: false, errors: ['no cues'] }
   let cursor = Number(cues[0].from)
@@ -42,8 +42,25 @@ export function validateCues(cues, total) {
     cursor = Math.max(cursor, to + 1)
     lastTo = Math.max(lastTo, to)
   }
-  if (lastTo !== total) errors.push(`coverage ends at ${lastTo}, expected ${total}`)
+  // Export needs the whole file; an incremental write only needs a contiguous prefix.
+  if (options.requireFull !== false && lastTo !== total) errors.push(`coverage ends at ${lastTo}, expected ${total}`)
   return { ok: errors.length === 0, errors: errors.slice(0, 20) }
+}
+
+/** Panel-facing wording for the coverage problems written by validateCues. */
+export function describeCoverageErrors(errors) {
+  const list = Array.isArray(errors) ? errors : []
+  return list.map((line) => {
+    const text = String(line)
+    const ends = text.match(/^coverage ends at (\d+), expected (\d+)/)
+    if (ends) return `字幕只覆盖到第 ${ends[1]} 句，应该有 ${ends[2]} 句`
+    const from = text.match(/^expected from=(\d+), got (\d+)/)
+    if (from) return `第 ${from[2]} 句的位置对不上：这里应该是第 ${from[1]} 句`
+    if (/^no cues$/.test(text)) return '还没有字幕内容'
+    if (/^invalid range/.test(text)) return `有一处句子的范围无效：${text}`
+    if (/^non-integer range/.test(text)) return `有一处句子的编号不是整数：${text}`
+    return text
+  })
 }
 
 export function cueStats(rows) {

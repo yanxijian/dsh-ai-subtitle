@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { validateCues } from './cues.js'
+import { describeCoverageErrors, validateCues } from './cues.js'
 import { applyCorrections, checkTerms, glossaryPath, loadGlossary, termsInText } from './glossary.js'
 
 export const MAX_FRAGMENTS = 60
@@ -66,7 +66,7 @@ function clock(seconds) {
 }
 
 /** The block handed to a model: one line per cue (or per uncovered fragment). */
-export function renderBatch(batch, fragments, cues, glossary) {
+export function renderBatch(batch, fragments, cues, glossary, hints) {
   const first = fragments[batch.from - 1]
   const last = fragments[batch.to - 1]
   const lines = [
@@ -75,6 +75,12 @@ export function renderBatch(batch, fragments, cues, glossary) {
 
   const terms = glossary ? termsInText(fragments.slice(batch.from - 1, batch.to).map((item) => item.text).join(''), glossary.terms) : []
   if (terms.length > 0) lines.push(`# terms: ${terms.map((term) => `${term.jp}→${term.zh}`).join('; ')}`)
+  if (hints && (hints.tags.length > 0 || hints.note)) {
+    const context = []
+    if (hints.tags.length > 0) context.push('标签 ' + hints.tags.join('、'))
+    if (hints.note) context.push('说明 ' + hints.note)
+    lines.push('# 背景: ' + context.join('；'))
+  }
 
   const byFragment = (index) => cues.find((cue) => Number(cue.from) <= index && Number(cue.to) >= index)
   let index = batch.from
@@ -101,13 +107,13 @@ export function parseLines(text) {
       if (!line || line.startsWith('#') || line.startsWith('//')) return
       const match = BATCH_LINE.exec(line)
       if (!match) {
-        errors.push(`line ${position + 1}: expected "from-to|jp|zh", got "${line.slice(0, 60)}"`)
+        errors.push(`第 ${position + 1} 行格式不对：应该是 "from-to|jp|zh"，实际是 "${line.slice(0, 60)}"`)
         return
       }
       const from = Number(match[1])
       const to = match[2] ? Number(match[2]) : from
       if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) {
-        errors.push(`line ${position + 1}: invalid range ${match[1]}-${match[2]}`)
+        errors.push(`第 ${position + 1} 行的范围无效：${match[1]}-${match[2]}`)
         return
       }
       const rest = match[3]
@@ -119,7 +125,7 @@ export function parseLines(text) {
         return
       }
       if (!jp) {
-        errors.push(`line ${position + 1}: empty Japanese text`)
+        errors.push(`第 ${position + 1} 行没有日文`)
         return
       }
       rows.push({ from, to, jp, zh, line: position + 1 })
@@ -130,14 +136,14 @@ export function parseLines(text) {
 export function validateBatch(rows, batch) {
   const errors = []
   if (rows.length === 0) return ['no cue lines were returned']
-  if (rows[0].from !== batch.from) errors.push(`first cue starts at ${rows[0].from}, batch starts at ${batch.from}`)
+  if (rows[0].from !== batch.from) errors.push(`第一行从第 ${rows[0].from} 句开始，但这一批从第 ${batch.from} 句开始`)
   if (rows[rows.length - 1].to !== batch.to) {
-    errors.push(`last cue ends at ${rows[rows.length - 1].to}, batch ends at ${batch.to}`)
+    errors.push(`最后一行到第 ${rows[rows.length - 1].to} 句，但这一批到第 ${batch.to} 句`)
   }
   let cursor = batch.from
   for (const row of rows) {
-    if (row.from !== cursor) errors.push(`line ${row.line}: expected from=${cursor}, got ${row.from}`)
-    if (row.to < row.from) errors.push(`line ${row.line}: empty range`)
+    if (row.from !== cursor) errors.push(`第 ${row.line} 行：这里应该从第 ${cursor} 句开始，实际是第 ${row.from} 句`)
+    if (row.to < row.from) errors.push(`第 ${row.line} 行：范围为空`)
     cursor = row.to + 1
   }
   return errors
@@ -155,11 +161,11 @@ export function mergeCues(cues, rows, batch) {
 export function loadProject(projectDir) {
   const asrPath = join(projectDir, 'asr.json')
   const cuesPath = join(projectDir, 'cues.json')
-  if (!existsSync(asrPath)) throw new Error(`asr.json missing in ${projectDir}`)
+  if (!existsSync(asrPath)) throw new Error(`项目里没有识别结果（asr.json）：${projectDir}`)
   const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
-  if (!Array.isArray(asr.fragments) || asr.fragments.length === 0) throw new Error('asr.json has no fragments')
+  if (!Array.isArray(asr.fragments) || asr.fragments.length === 0) throw new Error('识别结果里没有内容（asr.json）')
   const cues = existsSync(cuesPath) ? JSON.parse(readFileSync(cuesPath, 'utf8')) : []
-  if (!Array.isArray(cues)) throw new Error('cues.json must be an array')
+  if (!Array.isArray(cues)) throw new Error('字幕内容文件格式不对（应该是数组）')
   return { asr, cues, fragments: asr.fragments, asrPath, cuesPath }
 }
 
@@ -177,7 +183,7 @@ export function applyBatch(projectDir, options = {}) {
   const batch = batches.find((item) => item.id === options.batch)
   if (!batch) {
     const ids = batches.map((item) => item.id)
-    throw new Error(`unknown batch ${options.batch}; use one of ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? '…' : ''}`)
+    throw new Error(`没有这个批次：${options.batch}；可用的是 ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? '…' : ''}`)
   }
 
   const parsed = parseLines(options.lines)
@@ -188,7 +194,7 @@ export function applyBatch(projectDir, options = {}) {
   const missingText = parsed.rows.filter((row) => !row.skip && !row.zh && !allowEmpty)
   if (missingText.length > 0) {
     throw new Error(
-      `empty Chinese on line(s) ${missingText.map((row) => row.line).join(', ')}; pass allowEmpty for music or sound effects`,
+      `这些行没有中文：第 ${missingText.map((row) => row.line).join('、')} 行；音乐或音效可用「允许空中文」`,
     )
   }
 
@@ -207,9 +213,22 @@ export function applyBatch(projectDir, options = {}) {
     throw new Error(`glossary (strict): ${termMissing.map((term) => `${term.jp}→${term.zh}`).join('; ')}`)
   }
 
+  const before = new Map(
+    cues
+      .filter((cue) => Number(cue.to) >= batch.from && Number(cue.from) <= batch.to)
+      .map((cue) => [`${cue.from}-${cue.to}`, String(cue.jp || '')]),
+  )
+  let jpChanged = 0
+  for (const row of rows) {
+    if (row.skip) continue
+    const key = `${row.from}-${row.to}`
+    const previous = before.get(key)
+    if (previous !== undefined && previous !== row.jp) jpChanged += 1
+  }
+
   const merged = mergeCues(cues, rows, batch)
-  const coverage = validateCues(merged, fragments.length)
-  if (!coverage.ok) throw new Error('coverage check failed: ' + coverage.errors.slice(0, 5).join('; '))
+  const coverage = validateCues(merged, fragments.length, { requireFull: false })
+  if (!coverage.ok) throw new Error('字幕内容不连续：' + describeCoverageErrors(coverage.errors).slice(0, 5).join('；'))
 
   writeAtomic(cuesPath, merged)
   return {
@@ -220,6 +239,7 @@ export function applyBatch(projectDir, options = {}) {
     glossaryMissing: [...new Set(termMissing.map((term) => `${term.jp}→${term.zh}`))],
     skipped: rows.filter((row) => row.skip).length,
     emptyAllowed: rows.filter((row) => !row.skip && !row.zh).length,
+    jpChanged,
   }
 }
 

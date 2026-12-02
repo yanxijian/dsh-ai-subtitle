@@ -32,6 +32,17 @@ export function writePointer(root) {
   }
 }
 
+/** Projects default to the user's Documents folder so they are easy to find and back up. */
+export function defaultProjectsDir() {
+  let documents = ''
+  try {
+    documents = join(homedir(), 'Documents')
+  } catch {
+    documents = ''
+  }
+  return join(documents || homedir(), 'DshSubtitle', 'projects')
+}
+
 export function layout(root) {
   const bin = join(root, 'bin')
   const venv = join(root, 'venv')

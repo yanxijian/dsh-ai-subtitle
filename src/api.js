@@ -1,12 +1,20 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
-import { cancelJob, getJob, listJobs, describeJob } from './jobs.js'
+import { cancelJob, getJob, listJobs, describeJob, removeFinishedJobs, removeJob, startJob } from './jobs.js'
 import { DEFAULT_MODEL } from './installer.js'
-import { buildRows, cueStats, deriveCueTimes, toSrt, validateCues } from './cues.js'
+import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, toSrt, validateCues } from './cues.js'
 import { forgetProject, loadRegistry, patchProject } from './registry.js'
+import { defaultProjectsDir } from './paths.js'
+import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
+import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
+import { buildPrompt, resolveRoute, saveRoute, translateBatch, translateRemaining } from './llm.js'
+import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
+import { loadHints, saveHints } from './hints.js'
+
+import { fetchGlossaryText, fromCsv, glossaryPath, loadGlossary, mergeGlossary, saveGlossary, toCsv } from './glossary.js'
 
 const PREFIX = '/dsh-ai-subtitle/api'
 
@@ -101,7 +109,65 @@ async function nativePick(mode) {
   }
 }
 
+/** Reveal a folder in Explorer/Finder; the desktop shell is the polite way in. */
+async function openFolder(target) {
+  try {
+    const requireFromHere = createRequire(import.meta.url)
+    const electron = requireFromHere('electron')
+    const shell = electron && electron.shell
+    if (shell && typeof shell.openPath === 'function') {
+      const failure = await shell.openPath(target)
+      return failure ? { ok: false, error: failure } : { ok: true }
+    }
+  } catch {
+    // not running inside Electron: fall through to the platform shell
+  }
+  try {
+    const { spawn } = await import('node:child_process')
+    if (process.platform === 'win32') {
+      spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref()
+      return { ok: true }
+    }
+    if (process.platform === 'darwin') {
+      spawn('open', [target], { detached: true, stdio: 'ignore' }).unref()
+      return { ok: true }
+    }
+    spawn('xdg-open', [target], { detached: true, stdio: 'ignore' }).unref()
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: String(error.message || error) }
+  }
+}
+
+/** Name the SRT after the source video; fall back to the project folder name. */
+function srtFileName(meta, dir) {
+  const media = meta && typeof meta.media === 'string' ? meta.media : ''
+  if (media) {
+    const base = basename(media, extname(media))
+    if (base) return base + '.srt'
+  }
+  return basename(dir) + '.srt'
+}
+
 const projectCache = new Map()
+
+/** Review progress for the project list: how many batches still lack Chinese text. */
+function reviewProgress(fragments, cues) {
+  if (!Array.isArray(fragments) || fragments.length === 0) return null
+  const list = Array.isArray(cues) ? cues : []
+  const batches = planBatches(fragments, list)
+  const states = batches.map((batch) => ({ batch, ...batchState(batch, list) }))
+  const translated = states.filter((state) => state.translated).length
+  const next = states.find((state) => !state.translated)
+  const covered = states.reduce((sum, state) => sum + state.covered, 0)
+  return {
+    batches: batches.length,
+    translated,
+    remaining: batches.length - translated,
+    covered,
+    next: next ? next.batch.id : '',
+  }
+}
 
 const MEDIA_EXTENSIONS = new Set([
   '.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.wmv', '.ts', '.m2ts', '.mpg', '.mpeg',
@@ -156,8 +222,18 @@ function fileStamp(path) {
   }
 }
 
-function listProjects(root) {
-  const projectRoot = join(root, 'projects')
+function copyDir(from, to) {
+  mkdirSync(to, { recursive: true })
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = join(from, entry.name)
+    const target = join(to, entry.name)
+    if (entry.isDirectory()) copyDir(source, target)
+    else copyFileSync(source, target)
+  }
+}
+
+function listProjects(root, explicitRoot) {
+  const projectRoot = explicitRoot || join(root, 'projects')
   if (!existsSync(projectRoot)) return []
   const registry = loadRegistry(root).projects
   const rows = []
@@ -171,22 +247,25 @@ function listProjects(root) {
     const metaPath = join(dir, 'meta.json')
     const asrPath = join(dir, 'asr.json')
     const cuesPath = join(dir, 'cues.json')
-    const srtPath = join(dir, 'subtitles.srt')
-    const stamp = `${fileStamp(metaPath)}|${fileStamp(asrPath)}|${fileStamp(cuesPath)}|${fileStamp(srtPath)}`
+    const meta = readJsonFile(metaPath)
+    const srtPath = join(dir, srtFileName(meta, dir))
+    const legacySrt = join(dir, 'subtitles.srt')
+    const stamp = `${fileStamp(metaPath)}|${fileStamp(asrPath)}|${fileStamp(cuesPath)}|${fileStamp(srtPath)}|${fileStamp(legacySrt)}`
     const cached = projectCache.get(dir)
     let info
     if (cached && cached.stamp === stamp) {
       info = cached.info
     } else {
-      const meta = readJsonFile(metaPath)
       const asr = readJsonFile(asrPath)
       const cues = readJsonFile(cuesPath)
+      const fragmentList = asr && Array.isArray(asr.fragments) ? asr.fragments : []
       info = {
         media: (meta && meta.media) || '',
         duration: (meta && meta.duration) || 0,
-        fragments: asr && Array.isArray(asr.fragments) ? asr.fragments.length : 0,
+        fragments: fragmentList.length,
         cues: Array.isArray(cues) ? cues.length : 0,
-        srt: existsSync(srtPath),
+        srt: existsSync(srtPath) || existsSync(legacySrt),
+        review: reviewProgress(fragmentList, cues),
       }
       projectCache.set(dir, { stamp, info })
     }
@@ -199,6 +278,7 @@ function listProjects(root) {
       fragments: info.fragments,
       cues: info.cues,
       srt: info.srt,
+      review: info.review,
       pinned: Boolean(state.pinned),
       hidden: Boolean(state.hidden),
     })
@@ -213,7 +293,7 @@ function projectDetail(dir, limit = 300) {
   const asr = readJsonFile(join(dir, 'asr.json'))
   const cues = readJsonFile(join(dir, 'cues.json'))
   const meta = readJsonFile(join(dir, 'meta.json')) || {}
-  if (!asr || !Array.isArray(asr.fragments)) return { error: 'asr.json missing in this project' }
+  if (!asr || !Array.isArray(asr.fragments)) return { error: '项目里没有识别结果（asr.json）' }
   if (!Array.isArray(cues)) {
     return {
       name: basename(dir),
@@ -224,7 +304,8 @@ function projectDetail(dir, limit = 300) {
       stats: null,
       rows: [],
       cueList: [],
-      errors: ['cues.json 还没有生成'],
+      review: reviewProgress(asr.fragments, []),
+      errors: ['还没有字幕内容'],
     }
   }
   const check = validateCues(cues, asr.fragments.length)
@@ -267,7 +348,8 @@ function projectDetail(dir, limit = 300) {
     stats,
     rows,
     cueList,
-    errors: check.errors,
+    review: reviewProgress(asr.fragments, cues),
+    errors: check.ok ? [] : describeCoverageErrors(check.errors),
   }
 }
 
@@ -275,11 +357,12 @@ function projectDetail(dir, limit = 300) {
  * Local JSON API for the studio panel. Registered as a handler route because the
  * panel needs POST for install, transcribe, import, save and export.
  */
-export function registerApi(ctx, runtimeFor) {
+export function registerApi(ctx, runtimeFor, modelContext) {
   const handler = async (request, response) => {
     const url = new URL(request.url || '/', 'http://local')
     const path = url.pathname.slice(PREFIX.length) || '/'
     const runtime = runtimeFor(url.searchParams.get('installDir') || undefined)
+    const llm = () => typeof modelContext === 'function' ? modelContext() : null
     const projectRoot = runtime.projectRoot
     const rootPath = resolve(projectRoot)
     const inside = (dir) => {
@@ -322,6 +405,16 @@ export function registerApi(ctx, runtimeFor) {
         return send(response, { ok: cancelled, error: cancelled ? undefined : '该任务已结束或不存在' })
       }
 
+      if (method === 'POST' && path === '/job/remove') {
+        const payload = await readBody(request)
+        if (!payload.id) return send(response, { error: 'id is required' }, 400)
+        return send(response, { ok: removeJob(String(payload.id)) })
+      }
+
+      if (method === 'POST' && path === '/job/clear') {
+        return send(response, { ok: true, removed: removeFinishedJobs() })
+      }
+
       if (method === 'GET' && path === '/job') {
         const job = getJob(url.searchParams.get('id'))
         if (!job) return send(response, { error: 'unknown job' }, 404)
@@ -347,6 +440,92 @@ export function registerApi(ctx, runtimeFor) {
         return send(response, await nativePick(mode))
       }
 
+      if (method === 'POST' && path === '/open-folder') {
+        const payload = await readBody(request)
+        const target = payload.dir ? resolve(payload.dir) : projectRoot
+        if (!existsSync(target)) return send(response, { error: '目录不存在' }, 400)
+        if (target !== resolve(projectRoot) && !inside(target)) {
+          return send(response, { error: '只能打开项目目录内的路径' }, 400)
+        }
+        return send(response, await openFolder(target))
+      }
+
+      if (method === 'GET' && path === '/settings') {
+        return send(response, {
+          projectsDir: projectRoot,
+          defaultDir: defaultProjectsDir(),
+          legacyDir: join(runtime.root, 'projects'),
+        })
+      }
+
+      if (method === 'POST' && path === '/settings/projects') {
+        const payload = await readBody(request)
+        const target = String(payload.dir || '').trim()
+        if (!target || !isAbsolute(target)) return send(response, { error: '需要绝对路径' }, 400)
+        const next = resolve(target)
+        const previous = projectRoot
+        try {
+          mkdirSync(next, { recursive: true })
+          writeFileSync(join(next, '.write-test'), 'ok', 'utf8')
+          rmSync(join(next, '.write-test'), { force: true })
+        } catch (error) {
+          return send(response, { error: '目录不可写：' + String(error.message || error) }, 400)
+        }
+        let moved = 0
+        let failed = []
+        if (payload.move && previous !== next) {
+          for (const name of readdirSync(previous)) {
+            const from = join(previous, name)
+            const to = join(next, name)
+            try {
+              if (!statSync(from).isDirectory()) continue
+              if (existsSync(to)) {
+                failed.push(name)
+                continue
+              }
+              renameSync(from, to)
+              moved += 1
+            } catch (error) {
+              try {
+                copyDir(from, to)
+                rmSync(from, { recursive: true, force: true })
+                moved += 1
+              } catch (copyError) {
+                failed.push(name)
+              }
+            }
+          }
+        }
+        runtime.setProjectsDir(next)
+        return send(response, { ok: true, projectsDir: next, moved, failed })
+      }
+
+      if (method === 'GET' && path === '/recent') {
+        const files = []
+        const seen = new Set()
+        for (const entry of recentMedia(runtime)) {
+          files.push(entry)
+          seen.add(entry)
+        }
+        for (const row of listProjects(runtime.root, projectRoot)) {
+          if (row.media && !seen.has(row.media) && existsSync(row.media)) {
+            files.push(row.media)
+            seen.add(row.media)
+          }
+        }
+        const dirs = []
+        const seenDir = new Set()
+        for (const file of files) {
+          const folder = dirname(file)
+          if (!seenDir.has(folder) && existsSync(folder)) {
+            seenDir.add(folder)
+            dirs.push(folder)
+          }
+        }
+        if (!seenDir.has(projectRoot) && existsSync(projectRoot)) dirs.push(projectRoot)
+        return send(response, { files: files.slice(0, 12), dirs: dirs.slice(0, 10) })
+      }
+
       if (method === 'GET' && path === '/fs/places') {
         return send(response, { places: browsePlaces(projectRoot) })
       }
@@ -367,8 +546,185 @@ export function registerApi(ctx, runtimeFor) {
         }
       }
 
+      if (method === 'GET' && path === '/review/status') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        try {
+          return send(response, reviewStatus(resolve(dir)))
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'GET' && path === '/review/next') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        try {
+          const { cues, fragments } = loadProject(resolve(dir))
+          const batches = planBatches(fragments, cues)
+          const wanted = url.searchParams.get('batch')
+          const batch = wanted ? batches.find((item) => item.id === wanted) : nextBatch(batches, cues)
+          if (!batch) return send(response, { done: true })
+          const glossary = loadGlossary(glossaryPath(resolve(dir)))
+          const hints = loadHints(resolve(dir))
+          const batchCues = cues
+            .filter((cue) => Number(cue.to) >= batch.from && Number(cue.from) <= batch.to)
+            .map((cue) => ({ from: Number(cue.from), to: Number(cue.to), jp: String(cue.jp || ''), zh: String(cue.zh || ''), skip: cue.skip === true }))
+          return send(response, { batch: batch.id, lines: renderBatch(batch, fragments, cues, glossary, hints), cues: batchCues })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'GET' && path === '/llm/route') {
+        try {
+          const scoped = llm()
+          const providers = scoped.llm.listProviders()
+          const catalog = []
+          for (const provider of providers) {
+            let models = []
+            try {
+              models = (await scoped.llm.listModels(provider.id)).map((model) => model.id)
+            } catch {
+              models = []
+            }
+            catalog.push({ id: provider.id, name: provider.name, models })
+          }
+          let active = null
+          try {
+            active = await resolveRoute(scoped, {
+              provider: url.searchParams.get('provider') || undefined,
+              model: url.searchParams.get('model') || undefined,
+            })
+          } catch {
+            active = null
+          }
+          return send(response, { providers: catalog, active })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'POST' && path === '/llm/route') {
+        const payload = await readBody(request)
+        if (!payload.dir || !payload.provider || !payload.model) {
+          return send(response, { error: 'dir, provider and model are required' }, 400)
+        }
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        saveRoute(resolve(payload.dir), { provider: String(payload.provider), model: String(payload.model) })
+        return send(response, { ok: true })
+      }
+
+      if (method === 'GET' && path === '/hints') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        return send(response, loadHints(resolve(dir)))
+      }
+
+      if (method === 'POST' && path === '/hints') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        return send(response, { ok: true, hints: saveHints(resolve(payload.dir), payload) })
+      }
+
+      if (method === 'GET' && path === '/glossary') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        const glossary = loadGlossary(glossaryPath(resolve(dir)))
+        return send(response, { path: glossaryPath(resolve(dir)), glossary })
+      }
+
+      if (method === 'POST' && path === '/glossary/import') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const projectDir = resolve(payload.dir)
+        try {
+          let source = ''
+          if (payload.from) source = await fetchGlossaryText(payload.from)
+          else if (payload.path) source = readFileSync(payload.path, 'utf8')
+          else if (payload.text) source = payload.text
+          else return send(response, { error: '需要 text、path 或 from' }, 400)
+          const parsed = fromCsv(source)
+          const current = loadGlossary(glossaryPath(projectDir))
+          const merged = mergeGlossary(current, parsed, { merge: payload.merge !== false })
+          saveGlossary(glossaryPath(projectDir), merged.glossary)
+          return send(response, { ok: true, summary: merged.summary })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'POST' && path === '/glossary/export') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const projectDir = resolve(payload.dir)
+        const glossary = loadGlossary(glossaryPath(projectDir))
+        const csv = toCsv(glossary)
+        const out = join(projectDir, 'glossary.csv')
+        writeFileSync(out, csv, 'utf8')
+        return send(response, { ok: true, path: out, csv })
+      }
+
+      if (method === 'GET' && path === '/review/feedback') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        return send(response, { items: loadFeedback(resolve(dir)).items })
+      }
+
+      if (method === 'POST' && path === '/review/feedback') {
+        const payload = await readBody(request)
+        if (!payload.dir || !payload.batch || typeof payload.note !== 'string') {
+          return send(response, { error: 'dir, batch and note are required' }, 400)
+        }
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const entry = saveFeedback(resolve(payload.dir), { batch: payload.batch, range: payload.range, note: payload.note })
+        return send(response, { ok: true, entry })
+      }
+
+      if (method === 'POST' && path === '/review/translate') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const routeOptions = { provider: payload.provider, model: payload.model }
+        try {
+          if (payload.all) {
+            const before = reviewStatus(dir)
+            const total = before.remaining
+            const job = startJob('translate', `翻译 ${basename(dir)}`, async (current) => {
+              const progress = { done: 0 }
+              const result = await translateRemaining(llm(), dir, {
+              mode: payload.mode === 'proofread' ? 'proofread' : 'translate',
+                ...routeOptions,
+                signal: current.signal,
+                onProgress: (count, batch) => {
+                  progress.done = count
+                  current.report(total ? (count / total) * 100 : 50, 'translate', `${count}/${total} 批 · 第 ${batch} 句`)
+                },
+              })
+              current.note(`translated ${result.batches.length} batch(es) with ${result.route}`)
+              return { batches: result.batches, route: result.route, remaining: reviewStatus(dir).remaining }
+            }, { projectDir: dir })
+            return send(response, { jobId: job.id, total })
+          }
+          const route = await resolveRoute(llm(), routeOptions)
+          const result = await translateBatch(llm(), dir, { batch: payload.batch, route, mode: payload.mode === 'proofread' ? 'proofread' : 'translate' })
+          return send(response, { ok: true, ...result })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
       if (method === 'GET' && path === '/projects') {
-        return send(response, { root: projectRoot, projects: listProjects(runtime.root) })
+        return send(response, { root: projectRoot, projects: listProjects(runtime.root, projectRoot) })
       }
 
       if (method === 'GET' && path === '/project') {
@@ -389,9 +745,11 @@ export function registerApi(ctx, runtimeFor) {
       if (method === 'POST' && path === '/transcribe') {
         if (!body.media) return send(response, { error: 'media is required' }, 400)
         const target = runtimeFor(body.installDir || undefined)
-        if (!existsSync(body.media)) return send(response, { error: `media not found: ${body.media}` }, 400)
+        if (!existsSync(body.media)) return send(response, { error: `找不到这个文件：${body.media}` }, 400)
         try {
-          const job = target.transcribe({ media: resolve(body.media), model: body.model })
+          const mediaPath = resolve(body.media)
+          rememberMedia(target, mediaPath)
+          const job = target.transcribe({ media: mediaPath, model: body.model })
           return send(response, { jobId: job.id, projectDir: job.projectDir })
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)
@@ -459,18 +817,31 @@ export function registerApi(ctx, runtimeFor) {
         return send(response, { ok: true, count: clean.length })
       }
 
+      if (method === 'POST' && path === '/review/apply') {
+        if (!body.dir || !body.batch || typeof body.lines !== 'string') {
+          return send(response, { error: 'dir, batch and lines are required' }, 400)
+        }
+        if (!inside(body.dir)) return send(response, { error: 'outside the project root' }, 400)
+        try {
+          return send(response, applyBatch(resolve(body.dir), { batch: body.batch, lines: body.lines, allowEmpty: Boolean(body.allowEmpty) }))
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
       if (method === 'POST' && path === '/export') {
         if (!body.dir) return send(response, { error: 'dir is required' }, 400)
         if (!inside(body.dir)) return send(response, { error: 'outside the project root' }, 400)
         const dir = resolve(body.dir)
         const asr = readJsonFile(join(dir, 'asr.json'))
         const cues = readJsonFile(join(dir, 'cues.json'))
-        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: 'asr.json missing' }, 400)
-        if (!Array.isArray(cues)) return send(response, { error: 'cues.json missing' }, 400)
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
+        if (!Array.isArray(cues)) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
         const check = validateCues(cues, asr.fragments.length)
-        if (!check.ok) return send(response, { error: 'cue coverage failed', details: check.errors }, 400)
+        if (!check.ok) return send(response, { error: '字幕内容不完整', details: describeCoverageErrors(check.errors) }, 400)
         const rows = buildRows(asr.fragments, cues, { minDuration: 1.2, maxDuration: 9 })
-        const out = join(dir, 'subtitles.srt')
+        const meta = readJsonFile(join(dir, 'meta.json')) || {}
+        const out = join(dir, srtFileName(meta, dir))
         writeFileSync(out, '\uFEFF' + toSrt(rows), 'utf8')
         return send(response, { ok: true, out, stats: cueStats(rows) })
       }

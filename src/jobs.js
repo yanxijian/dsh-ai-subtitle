@@ -66,6 +66,24 @@ export function cancelJob(id, reason = '已取消') {
   return true
 }
 
+export function removeJob(id) {
+  const job = jobs.get(id)
+  if (!job || job.status === 'running') return false
+  jobs.delete(id)
+  return true
+}
+
+export function removeFinishedJobs() {
+  let removed = 0
+  for (const [id, job] of jobs) {
+    if (job.status !== 'running') {
+      jobs.delete(id)
+      removed += 1
+    }
+  }
+  return removed
+}
+
 export function getJob(id) {
   return jobs.get(id)
 }

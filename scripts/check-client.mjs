@@ -31,6 +31,23 @@ function declarations(text) {
   return [...names].sort()
 }
 
+// The panel header shows BUILD; a client.js edit that keeps the old tag makes the
+// running version impossible to identify, which already cost one debugging round.
+const buildMatch = source.match(/const BUILD = '([^']+)'/)
+if (buildMatch) {
+  const build = buildMatch[1]
+  const previous = spawnSync('git', ['show', 'HEAD:client.js'], { encoding: 'utf8' })
+  const changed = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', 'client.js'], { encoding: 'utf8' })
+  if (previous.status === 0) {
+    const oldBuild = (previous.stdout.match(/const BUILD = '([^']+)'/) || [])[1]
+    const dirty = (changed.stdout || '').trim().length > 0
+    if (dirty && oldBuild === build) {
+      console.error(`BUILD must change when client.js changes: still \`${build}\``)
+      process.exitCode = 1
+    }
+  }
+}
+
 const check = spawnSync(process.execPath, ['--check', clientPath], { encoding: 'utf8' })
 if (check.status !== 0) {
   console.error('client.js has a syntax error:\n' + (check.stderr || ''))
