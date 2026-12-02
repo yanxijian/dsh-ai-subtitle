@@ -6,22 +6,58 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
 
-- `subtitle_review`: a batch review workflow. `status` reports progress, `next` returns
-  one batch as `from-to|jp|zh` lines, `apply` writes the returned lines back with
-  contiguous-range, coverage and glossary validation, and `report` lists per-batch state
-  with length and terminology outliers. Applying twice is idempotent and keeps a
-  `cues.json.bak` copy.
-- Skipped ranges: `from-to|<skip>` marks opening music or sound effects. The cue keeps
-  covering its fragments, `buildRows` drops it from the SRT, and the editor shows it as
-  "跳过".
-- `glossary.json`: per-project `terms` (required Chinese rendering), `corrections`
-  (deterministic Japanese rewrites for misheard names) and a `strict` mode.
-- `subtitle_glossary`: `show`, `export` (CSV with `type,jp,zh,note`, UTF-8 BOM for Excel) and
-  `import` from a file or an http(s) URL, merging by Japanese key so the glossary can
-  live in a spreadsheet or an online document.
-- Unit tests for the review and glossary modules, run by `npm test` and in CI.
+- A guided project flow in the panel: a stepper (transcribe → translate → export), translation
+  progress on every project row, and Start / Continue / Export actions that follow the state.
+- Automatic translation through the DSH model service: one batch, every remaining batch as a
+  background job, or a re-translation steered by feedback. The provider and model choice is
+  stored per project in `translate.json`, so the next run reuses it.
+- Feedback notes (`feedback.json`): per-cue and per-batch comments that join the next
+  translation prompt for that batch.
+- Project hints (`hints.json`): background tags and a free-form note injected into every
+  translation prompt, so names, programs and tone travel with the project.
+- Glossary panel: list entries, paste CSV or import from a path or an http(s) URL, export CSV.
+- `glossary.json` with `terms` (required Chinese rendering), `corrections` (deterministic
+  rewrites for misheard names) and `strict`, plus `subtitle_glossary` `show`/`export`/`import`.
+- Japanese proofreading: an optional pass that corrects ASR errors (homophones, dropped words,
+  broken sentences) before translating, and reports how many lines changed.
+- Cue deletion in the editor: the line is marked as a skip range instead of leaving a hole, so
+  coverage stays contiguous and the line disappears from the SRT.
+- Projects folder: defaults to `Documents\DshSubtitle\projects`, can be changed (with optional
+  migration of the existing projects) and opened in the file manager from the panel.
+- Recent media in the file picker: collapsed by default and seeded from existing projects, so
+  the first open already lists previously used videos.
+- SRT export uses the video's filename, so the subtitle sits next to the media.
+- Finished jobs can be deleted individually or cleared in one action.
+- `subtitle_review`: `translate` (one batch, `all`, or `proofread`) and `feedback` actions
+  alongside `status` / `next` / `apply` / `report`; `apply` remains for manual text.
+
+### Changed
+
+- Every user-facing diagnostic is Chinese: coverage errors, batch validation, worker progress
+  and API errors.
+- Buttons share three heights (32 / 30 / 26 px) instead of ad-hoc padding.
+
+### Fixed
+
+- A batch write no longer requires full-file coverage; only export enforces it. A 349-fragment
+  project can now be translated batch by batch, which previously failed after the first batch.
+- `scripts/check-client.mjs` fails when `client.js` changes without a new `BUILD` tag, so the
+  version shown in the panel always identifies the code that is running.
+
+### Decisions
+
+- Model calls go through the host `ctx.llm` service instead of a user-supplied API key or a
+  copy-paste loop: DSH already owns the credentials, and the panel should not ask for them.
+- "Remove a line" is expressed as a skip range, not as a hole: coverage stays checkable and
+  export stays strict about a complete file.
+- Hints and the glossary live in the project rather than in global settings, because they
+  describe one video rather than the whole tool.
+- Coverage validation takes a `requireFull` flag so incremental writes and export share one
+  algorithm instead of two subtly different checks.
 
 ## [0.2.0] - 2026-12-02
 
@@ -116,6 +152,7 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.1.0
