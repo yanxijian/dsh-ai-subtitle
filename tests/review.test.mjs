@@ -84,6 +84,8 @@ describe('renderBatch and parseLines', () => {
     const cues = [{ from: 1, to: 2, jp: 'あい', zh: '甲乙' }]
     const batch = planBatches(fragments, cues, { maxFragments: 5 })[0]
     const text = renderBatch(batch, fragments, cues, null)
+    const withContext = renderBatch(batch, fragments, cues, null, { tags: ['声优节目'], note: '口语化' })
+    assert.match(withContext, /# 背景: 标签 声优节目；说明 口语化/)
     assert.match(text, /^# batch 1-5/)
     assert.match(text, /1-2\|あい\|甲乙/)
     assert.match(text, /^3\|発話3$/m)
@@ -124,7 +126,7 @@ describe('validateBatch', () => {
       { from: 3, to: 3, line: 2 },
     ]
     const errors = validateBatch(rows, { id: '1-3', from: 1, to: 3 })
-    assert.ok(errors.some((error) => error.includes('expected from=2')))
+    assert.ok(errors.some((error) => error.includes('第 2 行')))
   })
 
   it('rejects a short cover', () => {
@@ -133,7 +135,7 @@ describe('validateBatch', () => {
       { from: 2, to: 2, line: 2 },
     ]
     const errors = validateBatch(rows, { id: '1-3', from: 1, to: 3 })
-    assert.ok(errors.some((error) => error.includes('batch ends at 3')))
+    assert.ok(errors.some((error) => error.includes('第 3 句')))
   })
 })
 
@@ -169,7 +171,7 @@ describe('applyBatch', () => {
 
   it('refuses empty Chinese unless allowEmpty is set', () => {
     const dir = project(fragmentsFor(2))
-    assert.throws(() => applyBatch(dir, { batch: '1-2', lines: '1-2|あい|' }), /empty Chinese/)
+    assert.throws(() => applyBatch(dir, { batch: '1-2', lines: '1-2|あい|' }), /没有中文/) 
     const allowed = applyBatch(dir, { batch: '1-2', lines: '1-2|あい|', allowEmpty: true })
     assert.equal(allowed.emptyAllowed, 1)
   })
@@ -203,9 +205,24 @@ describe('applyBatch', () => {
     assert.throws(() => applyBatch(dir, { batch: '1-2', lines: '1-2|本多です|本田' }), /glossary \(strict\)/)
   })
 
-  it('rejects a batch that breaks coverage', () => {
+  it('accepts a contiguous prefix so translation can proceed batch by batch', () => {
     const dir = project(fragmentsFor(4))
-    assert.throws(() => applyBatch(dir, { batch: '1-2', lines: '1-2|あい|甲乙', maxFragments: 2 }), /coverage/)
+    const result = applyBatch(dir, { batch: '1-2', lines: '1-2|あい|甲乙', maxFragments: 2 })
+    assert.equal(result.totalCues, 1)
+    const stored = JSON.parse(readFileSync(join(dir, 'cues.json'), 'utf8'))
+    assert.deepEqual(stored.map((cue) => [cue.from, cue.to]), [[1, 2]])
+  })
+
+  it('reports how many Japanese lines were corrected', () => {
+    const dir = project(fragmentsFor(2))
+    assert.equal(applyBatch(dir, { batch: '1-2', lines: '1-2|あい|甲乙', maxFragments: 2 }).jpChanged, 0)
+    assert.equal(applyBatch(dir, { batch: '1-2', lines: '1-2|あい!|甲乙', maxFragments: 2 }).jpChanged, 1)
+  })
+
+  it('rejects a gap in what is already written', () => {
+    const dir = project(fragmentsFor(4))
+    writeFileSync(join(dir, 'cues.json'), JSON.stringify([{ from: 1, to: 1, jp: 'a', zh: '甲' }]), 'utf8')
+    assert.throws(() => applyBatch(dir, { batch: '3-4', lines: '3-4|b|乙', maxFragments: 2 }), /不连续|对不上/)
   })
 })
 

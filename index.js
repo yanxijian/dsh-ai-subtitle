@@ -1,9 +1,11 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { Runtime } from './src/runtime.js'
 import { registerApi } from './src/api.js'
-import { cancelAll, getJob, listJobs, waitJob, describeJob } from './src/jobs.js'
+import { cancelAll, getJob, listJobs, waitJob, describeJob, startJob } from './src/jobs.js'
+import { rememberMedia } from './src/recent.js'
+import { loadHints } from './src/hints.js'
 import { buildRows, cueStats, loadCues, validateCues, writeSrt } from './src/cues.js'
 import {
   applyBatch,
@@ -48,10 +50,26 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => cancelAll('插件已卸载，任务取消'))
   }
 
+  // The panel and the tools call the session's model through ctx.llm; a scoped
+  // context is the only way to reach it, so keep it for both entry points.
+  let llmCtx = null
+  ctx.inject(['llm'], (scoped) => {
+    scoped.effect(() => {
+      llmCtx = scoped
+      return () => {
+        llmCtx = null
+      }
+    })
+  })
+  const modelContext = () => {
+    if (!llmCtx) throw new Error('模型服务不可用：请先在 DSH 设置里配置模型')
+    return llmCtx
+  }
+
   // The sidebar panel talks to the Host over these local JSON routes. The
   // plugin still works without a web server (headless profiles just skip it).
   ctx.inject(['webServer'], (scoped) => {
-    scoped.effect(() => registerApi(scoped, runtimeFor))
+    scoped.effect(() => registerApi(scoped, runtimeFor, modelContext))
   })
 
   ctx.tools.register(defineTool({
@@ -98,6 +116,7 @@ export function apply(ctx, config = {}) {
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
       const rt = runtimeFor(args.installDir)
+      rememberMedia(rt, resolve(args.media))
       const job = rt.transcribe({
         media: args.media,
         model: args.model,
@@ -145,7 +164,15 @@ export function apply(ctx, config = {}) {
       const check = validateCues(cues, asr.fragments.length)
       if (!check.ok) return ['cue coverage failed:', ...check.errors.map((line) => '  - ' + line)].join('\n')
       const rows = buildRows(asr.fragments, cues, { minDuration: 1.2, maxDuration: 9 })
-      const outPath = args.out ? resolve(args.out) : join(asrPath, '..', 'subtitles.srt')
+      const projectDir = dirname(asrPath)
+      let srtName = 'subtitles.srt'
+      try {
+        const meta = JSON.parse(readFileSync(join(projectDir, 'meta.json'), 'utf8'))
+        if (meta && typeof meta.media === 'string' && meta.media) srtName = basename(meta.media, extname(meta.media)) + '.srt'
+      } catch {
+        // no meta.json: keep the legacy name
+      }
+      const outPath = args.out ? resolve(args.out) : join(projectDir, srtName)
       writeSrt(outPath, rows)
       return JSON.stringify({ out: outPath, ...cueStats(rows) }, null, 1)
     },
@@ -154,14 +181,20 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(defineTool({
     name: 'subtitle_review',
     description:
-      'Batch review workflow for bilingual cues: "status" reports progress, "next" returns one batch of fragments as "from-to|jp|zh" lines for translation or proofreading, "apply" writes the returned lines back into cues.json with coverage and glossary validation, "report" lists per-batch state plus length and glossary outliers. The plugin never calls a model itself; the session produces the text.',
+      'Batch workflow for bilingual cues. "translate" translates a batch (or every remaining batch as a background job) through the DSH model service, using glossary.json and the saved feedback notes; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
     parameters: {
       project: { type: 'string', required: true, description: 'Absolute path of the project directory (contains asr.json and cues.json).' },
-      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report".' },
+      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report", "translate", "feedback".' },
       batch: { type: 'string', description: 'Batch id such as "61-120". Required for apply; optional for next to re-open a specific batch.' },
       lines: { type: 'string', description: 'For apply: the returned lines, one per cue, formatted "from-to|jp|zh".' },
       glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
       allowEmpty: { type: 'boolean', description: 'Accept empty Chinese text, for music or sound effects.' },
+      all: { type: 'boolean', description: 'For translate: translate every remaining batch as a background job.' },
+      note: { type: 'string', description: 'For feedback: the note to attach to a batch or one cue.' },
+      range: { type: 'string', description: 'For feedback: a cue range such as "12-12"; omit for a batch-wide note.' },
+      provider: { type: 'string', description: 'Model provider route; defaults to the first configured one.' },
+      model: { type: 'string', description: 'Model id; defaults to the first model the provider lists.' },
+      proofread: { type: 'boolean', description: 'For translate: also correct Japanese ASR errors before translating.' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
@@ -177,12 +210,47 @@ export function apply(ctx, config = {}) {
         const batch = args.batch ? batches.find((item) => item.id === args.batch) : nextBatch(batches, cues)
         if (!batch) return '(none) every batch is already translated'
         const glossary = loadGlossary(args.glossary || glossaryPath(project))
-        return renderBatch(batch, fragments, cues, glossary)
+        return renderBatch(batch, fragments, cues, glossary, loadHints(project))
       }
       if (args.action === 'apply') {
         if (!args.batch) throw new Error('apply needs a batch id, for example "61-120"')
         if (!args.lines) throw new Error('apply needs the returned lines')
         return formatApply(applyBatch(project, options))
+      }
+      if (args.action === 'translate') {
+        const routeOptions = { provider: args.provider, model: args.model }
+        if (args.all) {
+          const before = reviewStatus(project)
+          const job = startJob('translate', `翻译 ${args.project}`, async (current) => {
+            const result = await translateRemaining(modelContext(), project, {
+              ...routeOptions,
+              mode: args.proofread ? 'proofread' : 'translate',
+              signal: current.signal,
+              onProgress: (count, batch) => current.report(before.remaining ? (count / before.remaining) * 100 : 50, 'translate', `批次 ${batch}`),
+            })
+            return { batches: result.batches, route: result.route, remaining: reviewStatus(project).remaining }
+          }, { projectDir: project })
+          return `translate job started: ${job.id}\nremaining batches: ${before.remaining}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
+        }
+        const result = await translateBatch(modelContext(), project, { ...routeOptions, batch: args.batch, mode: args.proofread ? 'proofread' : 'translate' })
+        if (result.done) return result.message
+        return formatApply(result) + `\nmodel: ${result.route}`
+      }
+      if (args.action === 'feedback') {
+        if (args.note) {
+          if (!args.batch) throw new Error('feedback needs a batch id')
+          const entry = saveFeedback(project, { batch: args.batch, range: args.range, note: args.note })
+          return `saved feedback for batch ${entry.batch}${entry.range ? ' cue ' + entry.range : ''}: ${entry.note}`
+        }
+        const { cues, fragments } = loadProject(project)
+        const batches = planBatches(fragments, cues)
+        const batchId = args.batch || (batches[0] && batches[0].id)
+        const notes = batchId ? feedbackForBatch(project, batchId) : []
+        const all = loadFeedback(project).items
+        const lines = [`feedback items: ${all.length}`]
+        for (const item of all) lines.push(`  ${item.batch}${item.range ? ' cue ' + item.range : ''}: ${item.note}`)
+        if (batchId) lines.push('', `batch ${batchId} notes:`, ...(notes.length ? notes.map((note) => '  ' + note) : ['  (none)']))
+        return lines.join('\n')
       }
       throw new Error(`unknown action ${args.action}; use status, next, apply or report`)
     },

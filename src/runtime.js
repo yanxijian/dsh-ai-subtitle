@@ -2,7 +2,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { DEFAULT_MODEL, hfEnv, installRuntime, run } from './installer.js'
-import { ensureDirs, layout, packageDir, readState, resolveDefaultRoot, writePointer, writeState } from './paths.js'
+import { defaultProjectsDir, ensureDirs, layout, packageDir, readState, resolveDefaultRoot, writePointer, writeState } from './paths.js'
+import { transcribeMessage } from './messages.js'
 import { loadRegistry, saveRegistry } from './registry.js'
 import { startJob } from './jobs.js'
 
@@ -76,11 +77,25 @@ function applyOverrides(L, state) {
   }
 }
 
+/** An explicit setting wins; an existing legacy folder is kept; new installs use Documents. */
+function resolveProjectsDir(state, root) {
+  if (state && typeof state.projectsDir === 'string' && state.projectsDir) return state.projectsDir
+  const legacy = join(root, 'projects')
+  try {
+    if (existsSync(legacy) && readdirSync(legacy).length > 0) return legacy
+  } catch {
+    // unreadable legacy folder: fall back to the default
+  }
+  return defaultProjectsDir()
+}
+
 export class Runtime {
   constructor(installDir) {
     const root = installDir || process.env.DSH_SUBTITLE_DIR || resolveDefaultRoot()
     this.L = layout(root)
-    applyOverrides(this.L, readState(this.L))
+    const state = readState(this.L)
+    applyOverrides(this.L, state)
+    this.L.projects = resolveProjectsDir(state, this.L.root)
     ensureDirs(this.L)
     this.adopt()
   }
@@ -91,6 +106,13 @@ export class Runtime {
 
   get projectRoot() {
     return this.L.projects
+  }
+
+  /** Persist a new projects directory; callers move existing projects themselves. */
+  setProjectsDir(dir) {
+    this.L.projects = dir
+    ensureDirs(this.L)
+    writeState(this.L, { projectsDir: dir })
   }
 
   /** A runtime is ours when it carries the marker, or was installed by this plugin. */
@@ -290,12 +312,12 @@ export class Runtime {
       const wav = join(projectDir, 'audio.wav')
       const asrPath = join(projectDir, 'asr.json')
 
-      job.report(2, 'probe', 'reading duration')
+      job.report(2, 'probe', transcribeMessage('reading duration'))
       const probe = await run(L.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', media], { signal: job.signal })
       const duration = Number((probe.stdout || '0').trim()) || 0
       job.note(`duration ${secondsToClock(duration)}`)
 
-      job.report(4, 'audio', 'extracting 16 kHz mono wav')
+      job.report(4, 'audio', transcribeMessage('extracting 16 kHz mono wav'))
       let lastPct = 4
       const ffmpeg = await run(
         L.ffmpeg,
@@ -317,7 +339,7 @@ export class Runtime {
       )
       if (ffmpeg.code !== 0) throw new Error(`ffmpeg failed: ${ffmpeg.stderr.slice(-500)}`)
 
-      job.report(21, 'asr', 'loading model')
+      job.report(21, 'asr', transcribeMessage('loading model'))
       const worker = join(packageDir(), 'python', 'worker.py')
       const child = run(
         L.venvPython,
@@ -336,8 +358,8 @@ export class Runtime {
             if (line.startsWith('{')) {
               try {
                 const event = JSON.parse(line)
-                if (event.type === 'stage') job.report(22 + (event.pct || 0) * 0.7, 'asr', event.msg || '')
-                else if (event.type === 'progress') job.report(22 + (event.pct || 0) * 0.7, 'asr', event.msg || '')
+                if (event.type === 'stage') job.report(22 + (event.pct || 0) * 0.7, 'asr', transcribeMessage(event.msg))
+                else if (event.type === 'progress') job.report(22 + (event.pct || 0) * 0.7, 'asr', transcribeMessage(event.msg))
                 else if (event.type === 'info') job.note(event.msg)
               } catch {
                 job.note(line)
@@ -351,7 +373,7 @@ export class Runtime {
       const result = await child
       if (result.code !== 0) throw new Error(`worker failed: ${(result.stderr || '').slice(-800)}`)
 
-      job.report(95, 'post', 'reading fragments')
+      job.report(95, 'post', transcribeMessage('reading fragments'))
       const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
       const fragments = asr.fragments || []
       writeFileSync(
