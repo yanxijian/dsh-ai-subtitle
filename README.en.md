@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:b7c1d025a85a -->
+<!-- translated-from: README.md sha256:a490558a910c -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -146,6 +146,8 @@ installation. A migration leaves a pointer to the new location at
   timing.
 - **Translation uses the configured model**: the plugin calls the DSH model service, so no extra
   API key is needed; a manual paste path remains when no model is available.
+- **Panel language**: the panel ships in Simplified Chinese only; the plugin entry title and
+  description are translated (English and Chinese).
 - The first install downloads about 3 GB (the CUDA build and the model) and needs a stable
   network.
 

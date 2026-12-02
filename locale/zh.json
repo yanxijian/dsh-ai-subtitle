@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "字幕工作台",
-    "description": "日语视频转中日双语字幕：自带 ffmpeg、Python、Whisper 运行时安装器，按速度选择下载源，转写后可断句、编辑时间轴并导出 SRT。",
+    "description": "日语视频转中日双语字幕：自带 ffmpeg、Python、Whisper 运行时安装器，按批调用已配置的模型翻译并带上术语表与背景标签，可逐条修改并导出与视频同名的 SRT。",
     "detail": "docs/DETAIL.md"
   }
 }

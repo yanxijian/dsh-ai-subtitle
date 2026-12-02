@@ -109,6 +109,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - **仅 Windows**：ffmpeg 静态包与路径处理按 Windows 实现。
 - **段级时间戳**：transformers 5.x 与 kotoba-whisper 的 `return_timestamps="word"` 会抛出 `IndexError`，因此每条碎片只有起止时间，没有逐词时间。
 - **翻译依赖已配置的模型**：插件通过 DSH 的模型服务自动翻译，不需要另外配置 API key；模型不可用时仍可手动粘贴。
+- **界面语言**：面板目前只有简体中文；插件入口的标题与说明提供中英两版。
 - 首次安装约 3 GB（CUDA 版 PyTorch 与模型），需要稳定网络。
 
 ## 开发

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 /**
  * hints.json carries the user's context for the translator:
- *   { "tags": ["声优节目", "广播"], "note": "称呼口语化，第三人称用「她」" }
+ *   { "tags": ["声优节目", "广播"], "note": "称呼口语化，第三人称用「她」" }  // cjk-ok: data sample
  * Tags and note are injected into every translation prompt for the project.
  */
 export function hintsPath(projectDir) {

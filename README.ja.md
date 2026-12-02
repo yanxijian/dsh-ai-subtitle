@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:b7c1d025a85a -->
+<!-- translated-from: README.md sha256:a490558a910c -->
 
 DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日中バイリンガルの SRT に変換します。必要なランタイム（ffmpeg、CPython、PyTorch、transformers）は指定ディレクトリにすべて導入されるため、Python・ffmpeg・モデルを事前に用意する必要はありません。
 
@@ -114,6 +114,7 @@ DSH のメインパネルと左ナビゲーションの項目として登録さ�
 - **区間単位の時刻**：transformers 5.x と kotoba-whisper の `return_timestamps="word"` は `IndexError` を送出するため、フラグメントごとの開始・終了時刻のみで、単語単位の時刻はありません。
 - **翻訳は設定済みモデルに依存**：DSH のモデルサービスを呼ぶため API key の追加設定は不要です。
   モデルが使えない場合は手動貼り付けに切り替えられます。
+- **パネルの言語**：パネルは簡体字中国語のみです。プラグイン入口のタイトルと説明は英語・中国語の二言語です。
 - 初回導入は約 3 GB（CUDA 版 PyTorch とモデル）で、安定した回線が必要です。
 
 ## 開発
