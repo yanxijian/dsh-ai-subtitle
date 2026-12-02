@@ -243,6 +243,7 @@ function projectDetail(dir, limit = 300) {
       start: +(Number.isFinite(times.start) ? times.start : Number(first.start) || 0).toFixed(2),
       end: +(Number.isFinite(times.end) ? times.end : Number(last.end) || 0).toFixed(2),
       fixed,
+      skip: cue.skip === true,
       jp: String(cue.jp || ''),
       zh: String(cue.zh || ''),
     }
@@ -443,6 +444,7 @@ export function registerApi(ctx, runtimeFor) {
         if (!inside(body.dir)) return send(response, { error: 'outside the project root' }, 400)
         const clean = body.cues.map((cue) => {
           const out = { from: Number(cue.from), to: Number(cue.to), jp: String(cue.jp ?? ''), zh: String(cue.zh ?? '') }
+          if (cue.skip === true) out.skip = true
           const start = Number(cue.start)
           const end = Number(cue.end)
           if (Number.isFinite(start)) out.start = Math.max(0, +start.toFixed(3))

@@ -80,10 +80,12 @@ function cueRuns(cues) {
     const from = Number(cue.from)
     const to = Number(cue.to)
     const fixed = Number.isFinite(cue.start) || Number.isFinite(cue.end)
+    const skip = cue.skip === true
     const previous = runs[runs.length - 1]
-    const sameFragment = previous && !fixed && !previous.fixed && from === to && previous.from === from && previous.to === to
+    const sameFragment =
+      previous && !fixed && !skip && !previous.fixed && !previous.skip && from === to && previous.from === from && previous.to === to
     if (sameFragment) previous.items.push(cue)
-    else runs.push({ from, to, fixed, items: [cue] })
+    else runs.push({ from, to, fixed, skip, items: [cue] })
   }
   return runs
 }
@@ -142,6 +144,10 @@ export function deriveCueTimes(fragments, cues) {
     const spanStart = Number(first.start) * 1000 || 0
     const spanEnd = Number(last.end) * 1000 || 0
 
+    if (run.skip) {
+      times.push({ start: spanStart / 1000, end: spanEnd / 1000, fixed: false, skip: true })
+      continue
+    }
     if (run.fixed) {
       for (const item of run.items) {
         const start = seconds(item.start, spanStart)
@@ -171,6 +177,7 @@ export function buildRows(fragments, cues, options = {}) {
   const maxDuration = (options.maxDuration ?? 9) * 1000
   const rows = []
   for (const run of cueRuns(cues)) {
+    if (run.skip) continue
     const first = fragments[run.from - 1]
     const last = fragments[run.to - 1]
     if (!first || !last) throw new Error(`cue ${run.from}-${run.to} is outside the fragment list`)

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import {
   applyBatch,
+  formatApply,
   batchState,
   mergeCues,
   nextBatch,
@@ -260,5 +261,33 @@ describe('reviewStatus and reviewReport', () => {
     const report = reviewReport(dir, { maxFragments: 2 })
     assert.equal(report.outliers.length, 1)
     assert.ok(report.glossaryMissing.length >= 1)
+  })
+})
+
+describe('skip ranges', () => {
+  it('parses <skip> and renders it back', () => {
+    const parsed = parseLines('1-2|<skip>\n3|発話3|第三句')
+    assert.equal(parsed.errors.length, 0)
+    assert.equal(parsed.rows[0].skip, true)
+    const fragments = fragmentsFor(3)
+    const cues = [{ from: 1, to: 2, jp: '', zh: '', skip: true }]
+    const batch = planBatches(fragments, cues, { maxFragments: 3 })[0]
+    assert.match(renderBatch(batch, fragments, cues, null), /1-2\|<skip>/)
+  })
+
+  it('counts a skipped batch as translated', () => {
+    const fragments = fragmentsFor(2)
+    const cues = [{ from: 1, to: 2, jp: '', zh: '', skip: true }]
+    const batch = planBatches(fragments, cues, { maxFragments: 2 })[0]
+    assert.equal(batchState(batch, cues).translated, true)
+  })
+
+  it('writes the flag and reports the count', () => {
+    const dir = project(fragmentsFor(3))
+    const result = applyBatch(dir, { batch: '1-3', lines: '1-2|<skip>\n3|発話3|第三句' })
+    assert.equal(result.skipped, 1)
+    const stored = JSON.parse(readFileSync(join(dir, 'cues.json'), 'utf8'))
+    assert.deepEqual(stored[0], { from: 1, to: 2, jp: '', zh: '', skip: true })
+    assert.match(formatApply(result), /1 range\(s\) marked skip/)
   })
 })
