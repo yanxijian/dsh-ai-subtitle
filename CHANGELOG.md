@@ -6,6 +6,20 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+### Added
+
+- `subtitle_review`: a batch review workflow. `status` reports progress, `next` returns
+  one batch as `from-to|jp|zh` lines, `apply` writes the returned lines back with
+  contiguous-range, coverage and glossary validation, and `report` lists per-batch state
+  with length and terminology outliers. Applying twice is idempotent and keeps a
+  `cues.json.bak` copy.
+- `glossary.json`: per-project `terms` (required Chinese rendering), `corrections`
+  (deterministic Japanese rewrites for misheard names) and a `strict` mode.
+- `subtitle_glossary`: `show`, `export` (CSV with `type,jp,zh,note`, UTF-8 BOM for Excel) and
+  `import` from a file or an http(s) URL, merging by Japanese key so the glossary can
+  live in a spreadsheet or an online document.
+- Unit tests for the review and glossary modules, run by `npm test` and in CI.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

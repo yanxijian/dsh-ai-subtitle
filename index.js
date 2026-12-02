@@ -1,10 +1,31 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Runtime } from './src/runtime.js'
 import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob } from './src/jobs.js'
 import { buildRows, cueStats, loadCues, validateCues, writeSrt } from './src/cues.js'
+import {
+  applyBatch,
+  formatApply,
+  formatReport,
+  formatStatus,
+  nextBatch,
+  planBatches,
+  renderBatch,
+  reviewReport,
+  reviewStatus,
+  loadProject,
+} from './src/review.js'
+import {
+  fetchGlossaryText,
+  fromCsv,
+  glossaryPath,
+  loadGlossary,
+  mergeGlossary,
+  saveGlossary,
+  toCsv,
+} from './src/glossary.js'
 
 export const name = 'dsh-ai-subtitle'
 export const inject = ['tools']
@@ -127,6 +148,103 @@ export function apply(ctx, config = {}) {
       const outPath = args.out ? resolve(args.out) : join(asrPath, '..', 'subtitles.srt')
       writeSrt(outPath, rows)
       return JSON.stringify({ out: outPath, ...cueStats(rows) }, null, 1)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'subtitle_review',
+    description:
+      'Batch review workflow for bilingual cues: "status" reports progress, "next" returns one batch of fragments as "from-to|jp|zh" lines for translation or proofreading, "apply" writes the returned lines back into cues.json with coverage and glossary validation, "report" lists per-batch state plus length and glossary outliers. The plugin never calls a model itself; the session produces the text.',
+    parameters: {
+      project: { type: 'string', required: true, description: 'Absolute path of the project directory (contains asr.json and cues.json).' },
+      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report".' },
+      batch: { type: 'string', description: 'Batch id such as "61-120". Required for apply; optional for next to re-open a specific batch.' },
+      lines: { type: 'string', description: 'For apply: the returned lines, one per cue, formatted "from-to|jp|zh".' },
+      glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
+      allowEmpty: { type: 'boolean', description: 'Accept empty Chinese text, for music or sound effects.' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
+    async execute(args) {
+      const project = resolve(args.project)
+      if (!existsSync(project)) throw new Error(`project directory not found: ${project}`)
+      const options = { batch: args.batch, glossary: args.glossary, allowEmpty: Boolean(args.allowEmpty) }
+
+      if (args.action === 'status') return formatStatus(reviewStatus(project, options))
+      if (args.action === 'report') return formatReport(reviewReport(project, options))
+      if (args.action === 'next') {
+        const { cues, fragments } = loadProject(project)
+        const batches = planBatches(fragments, cues, options)
+        const batch = args.batch ? batches.find((item) => item.id === args.batch) : nextBatch(batches, cues)
+        if (!batch) return '(none) every batch is already translated'
+        const glossary = loadGlossary(args.glossary || glossaryPath(project))
+        return renderBatch(batch, fragments, cues, glossary)
+      }
+      if (args.action === 'apply') {
+        if (!args.batch) throw new Error('apply needs a batch id, for example "61-120"')
+        if (!args.lines) throw new Error('apply needs the returned lines')
+        return formatApply(applyBatch(project, options))
+      }
+      throw new Error(`unknown action ${args.action}; use status, next, apply or report`)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'subtitle_glossary',
+    description:
+      'Read, export or import the project glossary. "show" lists the current entries, "export" writes a CSV table (type,jp,zh,note) that can be edited in a spreadsheet or an online document, and "import" reads that table back from a file or an http(s) URL and merges it into glossary.json.',
+    parameters: {
+      project: { type: 'string', required: true, description: 'Absolute path of the project directory.' },
+      action: { type: 'string', required: true, description: 'One of "show", "export", "import".' },
+      path: { type: 'string', description: 'CSV file to write (export) or read (import). Defaults to <project>/glossary.csv.' },
+      from: { type: 'string', description: 'For import: an http(s) URL of the published CSV, instead of a local file.' },
+      merge: { type: 'boolean', description: 'For import: merge into the current glossary (default) instead of replacing it.' },
+      glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
+    async execute(args) {
+      const project = resolve(args.project)
+      if (!existsSync(project)) throw new Error(`project directory not found: ${project}`)
+      const glossaryFile = args.glossary || glossaryPath(project)
+      const csvFile = args.path ? resolve(args.path) : join(project, 'glossary.csv')
+
+      if (args.action === 'show') {
+        const glossary = loadGlossary(glossaryFile)
+        if (!glossary.exists) return `no glossary.json at ${glossaryFile}; export or import a table to create one`
+        const lines = [
+          `glossary: ${glossaryFile}`,
+          `terms: ${glossary.terms.length} · corrections: ${glossary.corrections.length} · strict: ${glossary.strict}`,
+        ]
+        for (const term of glossary.terms.slice(0, 30)) lines.push(`  ${term.jp} → ${term.zh}${term.kind ? ` (${term.kind})` : ''}`)
+        for (const rule of glossary.corrections.slice(0, 30)) lines.push(`  ${rule.from} ⇒ ${rule.to}${rule.reason ? ` (${rule.reason})` : ''}`)
+        if (glossary.errors.length > 0) lines.push('errors: ' + glossary.errors.join('; '))
+        return lines.join('\n')
+      }
+
+      if (args.action === 'export') {
+        const glossary = loadGlossary(glossaryFile)
+        const csv = toCsv(glossary)
+        writeFileSync(csvFile, csv, 'utf8')
+        const rows = glossary.terms.length + glossary.corrections.length
+        return `wrote ${rows} row(s) to ${csvFile} (${glossary.terms.length} terms, ${glossary.corrections.length} corrections)`
+      }
+
+      if (args.action === 'import') {
+        const text = args.from
+          ? await fetchGlossaryText(args.from)
+          : readFileSync(args.path ? resolve(args.path) : csvFile, 'utf8')
+        const parsed = fromCsv(text)
+        const existing = loadGlossary(glossaryFile)
+        const merged = mergeGlossary(existing, parsed, { merge: args.merge !== false })
+        saveGlossary(glossaryFile, merged.glossary)
+        const lines = [
+          `imported ${parsed.terms.length} term(s) and ${parsed.corrections.length} correction(s) from ${args.from || args.path || csvFile}`,
+          `added ${merged.summary.added}, updated ${merged.summary.updated}, total ${merged.summary.total} (${merged.summary.merged ? 'merged' : 'replaced'})`,
+        ]
+        if (parsed.errors.length > 0) lines.push('skipped lines: ' + parsed.errors.slice(0, 10).join('; '))
+        return lines.join('\n')
+      }
+
+      throw new Error(`unknown action ${args.action}; use show, export or import`)
     },
   }))
 }

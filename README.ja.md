@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:74529e1fb540 -->
+<!-- translated-from: README.md sha256:a32ea6a884aa -->
 
 DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日中バイリンガルの SRT に変換します。必要なランタイム（ffmpeg、CPython、PyTorch、transformers）は指定ディレクトリにすべて導入されるため、Python・ffmpeg・モデルを事前に用意する必要はありません。
 
@@ -27,7 +27,7 @@ DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日�
 - **SRT 出力**：UTF-8 BOM と CRLF、出力前にフラグメント被覆を検証します。
 - **ファイル参照**：内蔵ブラウザ。クイック位置を備え、前回のディレクトリを記憶します。
 
-未実装：用語集、自動翻訳、ASS 出力。
+未実装：自動翻訳、ASS 出力（中国語は `subtitle_review` で反映します）。
 
 ## 導入
 
@@ -65,6 +65,8 @@ DSH のメインパネルと左ナビゲーションの項目として登録さ�
 | `subtitle_transcribe` | 動画または音声を `asr.json` に書き出す |
 | `subtitle_job` | タスクの進捗と結果（`waitSeconds` で待機） |
 | `subtitle_export` | `asr.json` とキュー定義から SRT を出力（被覆を検証） |
+| `subtitle_review` | バッチ校正：バッチ取得、返却行の反映、被覆と用語の検証（[docs/REVIEW.md](docs/REVIEW.md)） |
+| `subtitle_glossary` | 用語集：表示、CSV 出力、ファイルまたはオンライン URL から取り込み・統合 |
 
 ## データと API
 
@@ -104,7 +106,8 @@ DSH のメインパネルと左ナビゲーションの項目として登録さ�
 
 - **Windows のみ**：ffmpeg のパッケージとパス処理は Windows を前提としています。
 - **区間単位の時刻**：transformers 5.x と kotoba-whisper の `return_timestamps="word"` は `IndexError` を送出するため、フラグメントごとの開始・終了時刻のみで、単語単位の時刻はありません。
-- **自動翻訳・用語集なし**：中国語はセッション内のモデルが校正し、`cues.json` に書き戻します。
+- **自動翻訳なし**：`subtitle_review` のバッチ校正と `glossary.json` による用語の強制を提供しますが、
+  中国語の本文はセッション内のモデルが生成します。
 - 初回導入は約 3 GB（CUDA 版 PyTorch とモデル）で、安定した回線が必要です。
 
 ## 開発
