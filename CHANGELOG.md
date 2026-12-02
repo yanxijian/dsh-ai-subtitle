@@ -6,6 +6,11 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+### Added
+
+- A Usage guide in the panel (footer button, full workflow and caveats) and a Getting
+  started section in all four READMEs.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

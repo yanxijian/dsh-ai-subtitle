@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-05a'
+    const BUILD = 'ui-2026-12-05b'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -470,6 +470,7 @@ window.__ModuleLoader__.load({
       const [pickerTarget, setPickerTarget] = useState('install')
       const [projectsInfo, setProjectsInfo] = useState(null)
       const [projectsDialog, setProjectsDialog] = useState(false)
+      const [helpDialog, setHelpDialog] = useState(false)
       const [projectsDraft, setProjectsDraft] = useState('')
       const [projectsMove, setProjectsMove] = useState(true)
       const [places, setPlaces] = useState([])
@@ -1503,6 +1504,13 @@ window.__ModuleLoader__.load({
               ),
         ),
 
+        h(
+          'div',
+          { key: 'footer', style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' } },
+          h(B, { style: medium, onClick: () => setHelpDialog(true) }, '使用说明'),
+          h('span', { style: { ...code, fontSize: 11 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
+        ),
+
         detail
           ? h(Modal, {
               title: detail.name,
@@ -1949,6 +1957,44 @@ window.__ModuleLoader__.load({
                 ),
               ],
               actions: [h(B, { key: 'close', style: quietButton, onClick: () => setContextDialog(false) }, '关闭')],
+            })
+          : null,
+
+        helpDialog
+          ? h(Modal, {
+              title: '使用说明',
+              subtitle: '从安装运行时到导出字幕的完整流程',
+              width: 'min(760px, 94vw)',
+              height: '84vh',
+              onClose: () => setHelpDialog(false),
+              children: [
+                h(
+                  'div',
+                  { key: 'flow', style: { display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12, lineHeight: 1.7 } },
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '① 安装运行时（只做一次）'),
+                    h('div', { style: code }, '首次使用点「安装运行时」：下载 ffmpeg、Python、PyTorch（约 3 GB）。有 NVIDIA 显卡自动用 CUDA，没有则用 CPU；可勾选同时下载 Whisper 模型（约 1.6 GB）。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '② 转写'),
+                    h('div', { style: code }, '「转写」里选择视频或音频文件，点开始。任务卡显示进度，可随时取消；完成后项目出现在下面的列表里。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '③ 翻译'),
+                    h('div', { style: code }, '打开项目 → 选模型 →「自动翻译本批」或「自动翻译全部剩余」。勾选「同时校正日文识别」会先修正同音字、漏字和断句。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '④ 校对与修改'),
+                    h('div', { style: code }, '「逐条修改」可改日文和中文、拆分合并、微调时间、删除不需要的行（删除只是不在字幕里显示，不影响导出校验）。也可以给某一条或整批写意见，再「保存意见并重译本批」。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '⑤ 导出'),
+                    h('div', { style: code }, '点「导出字幕」，生成与视频同名的 .srt，放在项目目录下。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '背景与术语'),
+                    h('div', { style: code }, '「背景与术语」里的标签和说明会随每次翻译交给模型，适合写人名、作品名和节目风格；术语表支持粘贴 CSV 导入和导出。')),
+                  h('div', null, h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '注意事项'),
+                    h('div', { style: { ...code, display: 'flex', flexDirection: 'column', gap: 2 } },
+                      h('span', null, '· 仅支持 Windows；需要 DSH 0.2.1 及以上。'),
+                      h('span', null, '· 转写在本机完成；翻译只把你选中的字幕文本发给你在 DSH 里选择的模型服务。'),
+                      h('span', null, '· 插件不保存任何 API key，模型凭证由 DSH 管理。'),
+                      h('span', null, '· 项目默认在「文档\\DshSubtitle\\projects」，可在面板里更改或直接打开。'),
+                      h('span', null, '· 数小时的视频转写较慢，建议先转写完再分几批翻译。'),
+                      h('span', null, '· 删除项目时可选「仅从列表移除」或「连本地文件一起删除」，后者不可撤销。'),
+                    )),
+                ),
+              ],
+              actions: [h(B, { key: 'close', style: quietButton, onClick: () => setHelpDialog(false) }, '知道了')],
             })
           : null,
 
