@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:a32ea6a884aa -->
+<!-- translated-from: README.md sha256:b7c1d025a85a -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -35,9 +35,18 @@ video/audio ──ffmpeg──▶ 16 kHz wav ──energy VAD + Whisper──▶
 - **Cue editing**: edit the Japanese and Chinese text, split a cue, merge it with the
   next one, adjust either edge in 0.1 s steps, or restore derived timing.
 - **SRT export**: UTF-8 BOM with CRLF line endings, validated against fragment coverage.
+- **Automatic translation**: batches go to the model already configured in DSH, with the glossary and your notes; a manual paste path remains when no model is available.
+- **Background and glossary**: project-level tags and a note join every translation prompt; the
+  glossary imports and exports as CSV and rewrites misheard names deterministically.
+- **Japanese proofreading**: an optional pass corrects ASR errors (homophones, dropped words,
+  broken sentences) before translating and reports how many lines changed.
+- **Projects folder**: defaults to Documents, can be moved with the existing projects, and opens
+  in the file manager from the panel.
+- **Recent files**: the media picker expands into recent files and folders.
+- **Line deletion**: deleting a cue marks it as skipped, so coverage and export stay valid.
 - **File browser**: in-app picker with quick locations that remembers the last directory.
 
-Not implemented yet: automatic translation and ASS export; the Chinese text is filled in through `subtitle_review`.
+Not implemented yet: ASS export with styling.
 
 ## Installation
 
@@ -69,7 +78,7 @@ provides a settings section and a right-sidebar tab. From top to bottom:
   migration, and the download sources with their measured speed (re-probe on demand).
 - **Transcribe**: media path with a **Browse** button, then start.
 - **Tasks**: progress bar, phase, log tail, and a **Cancel** button while running.
-- **Projects**: pin, show hidden, delete (reference only or with the local files). Opening
+- **Projects**: pin, show removed, change or open the projects folder, delete (reference only or with the local files). Opening
   a project shows a dialog for SRT export, `cues.json` import, cue editing and preview.
 
 ## Agent tools
@@ -135,8 +144,8 @@ installation. A migration leaves a pointer to the new location at
 - **Segment timestamps**: `return_timestamps="word"` raises `IndexError` with
   transformers 5.x and this model, so each fragment has a start and end but no per-word
   timing.
-- **No automatic translation**: the plugin provides the `subtitle_review` batch workflow
-  and `glossary.json` enforcement; the Chinese text still comes from the model in the session.
+- **Translation uses the configured model**: the plugin calls the DSH model service, so no extra
+  API key is needed; a manual paste path remains when no model is available.
 - The first install downloads about 3 GB (the CUDA build and the model) and needs a stable
   network.
 
