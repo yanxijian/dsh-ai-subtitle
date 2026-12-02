@@ -25,7 +25,7 @@ DeepSeek Harness（DSH）的字幕插件，把日语视频转成中日双语 SRT
 - **SRT 导出**：UTF-8 BOM 与 CRLF 行尾，导出前校验碎片覆盖率。
 - **文件浏览**：内置文件浏览器，提供快捷位置并记住上次访问的目录。
 
-尚未实现：术语表、自动翻译、ASS 导出。
+尚未实现：自动翻译、ASS 导出；中文译文可通过 `subtitle_review` 分批回填。
 
 ## 安装
 
@@ -61,6 +61,8 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 | `subtitle_transcribe` | 转写视频或音频，产出 `asr.json` |
 | `subtitle_job` | 查询任务进度与结果（`waitSeconds` 可阻塞等待） |
 | `subtitle_export` | 由 `asr.json` 与 cue 文件导出双语 SRT（校验覆盖率） |
+| `subtitle_review` | 分批校对：取批次、回填译文、校验覆盖率与术语（见 [docs/REVIEW.md](docs/REVIEW.md)） |
+| `subtitle_glossary` | 术语表：查看、导出为 CSV、从文件或在线链接导入并合并 |
 
 ## 数据与接口
 
@@ -100,7 +102,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 
 - **仅 Windows**：ffmpeg 静态包与路径处理按 Windows 实现。
 - **段级时间戳**：transformers 5.x 与 kotoba-whisper 的 `return_timestamps="word"` 会抛出 `IndexError`，因此每条碎片只有起止时间，没有逐词时间。
-- **无自动翻译与术语表**：中文由会话中的模型校对后写回 `cues.json`。
+- **无自动翻译**：插件提供 `subtitle_review` 分批校对与 `glossary.json` 术语约束，译文仍由会话中的模型产出。
 - 首次安装约 3 GB（CUDA 版 PyTorch 与模型），需要稳定网络。
 
 ## 开发

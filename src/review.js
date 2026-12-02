@@ -1,0 +1,288 @@
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { validateCues } from './cues.js'
+import { applyCorrections, checkTerms, glossaryPath, loadGlossary, termsInText } from './glossary.js'
+
+export const MAX_FRAGMENTS = 60
+export const MAX_CHARS = 1500
+
+const BATCH_LINE = /^(\d+)(?:\s*-\s*(\d+))?\s*\|(.*)$/
+
+function strip(text) {
+  return String(text || '').replace(/\s+/g, '')
+}
+
+/**
+ * Fixed-size windows over the fragment list, extended so a split never lands inside
+ * an existing cue. Ids are the fragment range, which keeps them stable while cues change.
+ */
+export function planBatches(fragments, cues = [], options = {}) {
+  const maxFragments = options.maxFragments || MAX_FRAGMENTS
+  const maxChars = options.maxChars || MAX_CHARS
+  const batches = []
+  let index = 0
+  while (index < fragments.length) {
+    const from = index + 1
+    let chars = 0
+    let count = 0
+    while (index < fragments.length) {
+      const length = strip(fragments[index].text).length
+      if (count > 0 && (count >= maxFragments || chars + length > maxChars)) break
+      chars += length
+      count += 1
+      index += 1
+    }
+    let to = from + count - 1
+    const straddling = cues.find((cue) => Number(cue.from) <= to && Number(cue.to) > to && Number(cue.from) >= from)
+    if (straddling) {
+      to = Number(straddling.to)
+      index = to
+    }
+    batches.push({ id: `${from}-${to}`, from, to, fragments: to - from + 1, chars })
+  }
+  return batches
+}
+
+/** A batch is complete when every fragment is covered, translated when all coverings have text. */
+export function batchState(batch, cues) {
+  const overlapping = cues.filter((cue) => Number(cue.to) >= batch.from && Number(cue.from) <= batch.to)
+  let covered = 0
+  for (let index = batch.from; index <= batch.to; index += 1) {
+    if (overlapping.some((cue) => Number(cue.from) <= index && Number(cue.to) >= index)) covered += 1
+  }
+  const complete = covered === batch.fragments
+  const translated = complete && overlapping.every((cue) => String(cue.zh || '').trim().length > 0)
+  return { overlapping, covered, complete, translated }
+}
+
+export function nextBatch(batches, cues) {
+  return batches.find((batch) => !batchState(batch, cues).translated) || null
+}
+
+function clock(seconds) {
+  const total = Math.max(0, Math.round(seconds))
+  const minutes = Math.floor(total / 60)
+  return `${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
+/** The block handed to a model: one line per cue (or per uncovered fragment). */
+export function renderBatch(batch, fragments, cues, glossary) {
+  const first = fragments[batch.from - 1]
+  const last = fragments[batch.to - 1]
+  const lines = [
+    `# batch ${batch.id} · ${batch.fragments} fragments · ${clock(first.start)}-${clock(last.end)} · ${batch.chars} jp chars`,
+  ]
+
+  const terms = glossary ? termsInText(fragments.slice(batch.from - 1, batch.to).map((item) => item.text).join(''), glossary.terms) : []
+  if (terms.length > 0) lines.push(`# terms: ${terms.map((term) => `${term.jp}→${term.zh}`).join('; ')}`)
+
+  const byFragment = (index) => cues.find((cue) => Number(cue.from) <= index && Number(cue.to) >= index)
+  let index = batch.from
+  while (index <= batch.to) {
+    const cue = byFragment(index)
+    if (cue) {
+      lines.push(`${cue.from}-${cue.to}|${cue.jp}|${cue.zh ?? ''}`)
+      index = Number(cue.to) + 1
+      continue
+    }
+    lines.push(`${index}|${fragments[index - 1].text}`)
+    index += 1
+  }
+  return lines.join('\n')
+}
+
+export function parseLines(text) {
+  const rows = []
+  const errors = []
+  String(text || '')
+    .split(/\r?\n/)
+    .forEach((raw, position) => {
+      const line = raw.trim()
+      if (!line || line.startsWith('#') || line.startsWith('//')) return
+      const match = BATCH_LINE.exec(line)
+      if (!match) {
+        errors.push(`line ${position + 1}: expected "from-to|jp|zh", got "${line.slice(0, 60)}"`)
+        return
+      }
+      const from = Number(match[1])
+      const to = match[2] ? Number(match[2]) : from
+      if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) {
+        errors.push(`line ${position + 1}: invalid range ${match[1]}-${match[2]}`)
+        return
+      }
+      const rest = match[3]
+      const separator = rest.indexOf('|')
+      const jp = (separator >= 0 ? rest.slice(0, separator) : rest).trim()
+      const zh = separator >= 0 ? rest.slice(separator + 1).trim() : ''
+      if (!jp) {
+        errors.push(`line ${position + 1}: empty Japanese text`)
+        return
+      }
+      rows.push({ from, to, jp, zh, line: position + 1 })
+    })
+  return { rows, errors }
+}
+
+export function validateBatch(rows, batch) {
+  const errors = []
+  if (rows.length === 0) return ['no cue lines were returned']
+  if (rows[0].from !== batch.from) errors.push(`first cue starts at ${rows[0].from}, batch starts at ${batch.from}`)
+  if (rows[rows.length - 1].to !== batch.to) {
+    errors.push(`last cue ends at ${rows[rows.length - 1].to}, batch ends at ${batch.to}`)
+  }
+  let cursor = batch.from
+  for (const row of rows) {
+    if (row.from !== cursor) errors.push(`line ${row.line}: expected from=${cursor}, got ${row.from}`)
+    if (row.to < row.from) errors.push(`line ${row.line}: empty range`)
+    cursor = row.to + 1
+  }
+  return errors
+}
+
+/** Replace every cue that overlaps the batch, then keep the file ordered by range. */
+export function mergeCues(cues, rows, batch) {
+  const kept = cues.filter((cue) => Number(cue.to) < batch.from || Number(cue.from) > batch.to)
+  const next = kept.concat(rows.map((row) => ({ from: row.from, to: row.to, jp: row.jp, zh: row.zh })))
+  return next.sort((left, right) => Number(left.from) - Number(right.from))
+}
+
+export function loadProject(projectDir) {
+  const asrPath = join(projectDir, 'asr.json')
+  const cuesPath = join(projectDir, 'cues.json')
+  if (!existsSync(asrPath)) throw new Error(`asr.json missing in ${projectDir}`)
+  const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
+  if (!Array.isArray(asr.fragments) || asr.fragments.length === 0) throw new Error('asr.json has no fragments')
+  const cues = existsSync(cuesPath) ? JSON.parse(readFileSync(cuesPath, 'utf8')) : []
+  if (!Array.isArray(cues)) throw new Error('cues.json must be an array')
+  return { asr, cues, fragments: asr.fragments, asrPath, cuesPath }
+}
+
+function writeAtomic(path, cues) {
+  if (existsSync(path)) copyFileSync(path, path + '.bak')
+  const temp = path + '.tmp'
+  writeFileSync(temp, JSON.stringify(cues, null, 1), 'utf8')
+  renameSync(temp, path)
+}
+
+export function applyBatch(projectDir, options = {}) {
+  const { cues, fragments, cuesPath } = loadProject(projectDir)
+  const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
+  const batches = planBatches(fragments, cues, options)
+  const batch = batches.find((item) => item.id === options.batch)
+  if (!batch) {
+    const ids = batches.map((item) => item.id)
+    throw new Error(`unknown batch ${options.batch}; use one of ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? '…' : ''}`)
+  }
+
+  const parsed = parseLines(options.lines)
+  const errors = [...parsed.errors, ...validateBatch(parsed.rows, batch)]
+  if (errors.length > 0) throw new Error(errors.slice(0, 10).join('; '))
+
+  const allowEmpty = options.allowEmpty === true
+  const missingText = parsed.rows.filter((row) => !row.zh && !allowEmpty)
+  if (missingText.length > 0) {
+    throw new Error(
+      `empty Chinese on line(s) ${missingText.map((row) => row.line).join(', ')}; pass allowEmpty for music or sound effects`,
+    )
+  }
+
+  const correctionHits = []
+  const termMissing = []
+  const rows = parsed.rows.map((row) => {
+    const corrected = applyCorrections(row.jp, glossary.corrections)
+    correctionHits.push(...corrected.hits)
+    const check = checkTerms(corrected.text, row.zh, glossary.terms)
+    termMissing.push(...check.missing)
+    return { ...row, jp: corrected.text }
+  })
+
+  if (glossary.strict && termMissing.length > 0) {
+    throw new Error(`glossary (strict): ${termMissing.map((term) => `${term.jp}→${term.zh}`).join('; ')}`)
+  }
+
+  const merged = mergeCues(cues, rows, batch)
+  const coverage = validateCues(merged, fragments.length)
+  if (!coverage.ok) throw new Error('coverage check failed: ' + coverage.errors.slice(0, 5).join('; '))
+
+  writeAtomic(cuesPath, merged)
+  return {
+    batch: batch.id,
+    cues: rows.length,
+    totalCues: merged.length,
+    corrections: [...new Set(correctionHits.map((rule) => `${rule.from}→${rule.to}`))],
+    glossaryMissing: [...new Set(termMissing.map((term) => `${term.jp}→${term.zh}`))],
+    emptyAllowed: rows.filter((row) => !row.zh).length,
+  }
+}
+
+export function reviewStatus(projectDir, options = {}) {
+  const { cues, fragments } = loadProject(projectDir)
+  const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
+  const batches = planBatches(fragments, cues, options)
+  const states = batches.map((batch) => ({ batch, ...batchState(batch, cues) }))
+  const translated = states.filter((state) => state.translated).length
+  const next = states.find((state) => !state.translated)
+  return {
+    fragments: fragments.length,
+    batches: batches.length,
+    translated,
+    remaining: batches.length - translated,
+    next: next ? next.batch.id : null,
+    glossary: { path: glossary.path, exists: glossary.exists, strict: glossary.strict, terms: glossary.terms.length, corrections: glossary.corrections.length, errors: glossary.errors },
+  }
+}
+
+export function reviewReport(projectDir, options = {}) {
+  const { cues, fragments } = loadProject(projectDir)
+  const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
+  const batches = planBatches(fragments, cues, options)
+  const rows = []
+  const outliers = []
+  for (const batch of batches) {
+    const state = batchState(batch, cues)
+    const status = state.translated ? 'done' : state.complete ? 'no-zh' : state.covered > 0 ? 'partial' : 'empty'
+    rows.push(`${batch.id.padEnd(10)} ${status.padEnd(8)} ${state.covered}/${batch.fragments} fragments`)
+    for (const cue of state.overlapping) {
+      const jp = strip(cue.jp).length
+      const zh = strip(cue.zh).length
+      if (!zh || jp === 0) continue
+      const ratio = zh / jp
+      if (ratio < 0.4 || ratio > 1.6) outliers.push({ cue: `${cue.from}-${cue.to}`, jp, zh, ratio: Number(ratio.toFixed(2)) })
+    }
+  }
+  const glossaryMissing = cues.flatMap((cue) =>
+    checkTerms(String(cue.jp || ''), String(cue.zh || ''), glossary.terms).missing.map((term) => `${cue.from}-${cue.to}: ${term.jp}→${term.zh}`),
+  )
+  return { batches: rows, outliers: outliers.slice(0, 20), glossaryMissing: [...new Set(glossaryMissing)].slice(0, 20), glossary }
+}
+
+export function formatStatus(status) {
+  const lines = [
+    `project: ${status.fragments} fragments · ${status.batches} batches · translated ${status.translated}/${status.batches}`,
+    `next batch: ${status.next || '(none, everything translated)'}`,
+    `glossary: ${status.glossary.exists ? `${status.glossary.terms} terms, ${status.glossary.corrections} corrections, strict=${status.glossary.strict}` : 'not found, no terms enforced'}`,
+  ]
+  if (status.glossary.errors.length > 0) lines.push('glossary errors: ' + status.glossary.errors.join('; '))
+  return lines.join('\n')
+}
+
+export function formatReport(report) {
+  const lines = ['batches:', ...report.batches.map((row) => '  ' + row)]
+  if (report.outliers.length > 0) {
+    lines.push('', 'length outliers (zh/jp outside 0.4-1.6):')
+    for (const item of report.outliers) lines.push(`  cue ${item.cue}: jp ${item.jp}, zh ${item.zh} (${item.ratio})`)
+  }
+  if (report.glossaryMissing.length > 0) {
+    lines.push('', 'glossary misses:')
+    for (const item of report.glossaryMissing) lines.push('  ' + item)
+  }
+  return lines.join('\n')
+}
+
+export function formatApply(result) {
+  const lines = [`batch ${result.batch}: wrote ${result.cues} cues (${result.totalCues} total)`]
+  if (result.corrections.length > 0) lines.push(`corrections: ${result.corrections.join(', ')}`)
+  if (result.glossaryMissing.length > 0) lines.push(`glossary misses: ${result.glossaryMissing.join(', ')}`)
+  if (result.emptyAllowed > 0) lines.push(`${result.emptyAllowed} cue(s) kept with empty Chinese`)
+  return lines.join('\n')
+}

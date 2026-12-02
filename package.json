@@ -25,6 +25,7 @@
     "scripts/client-symbols.json",
     "locale/*.json",
     "docs/DETAIL.md",
+    "docs/REVIEW.md",
     "docs/PLAN.md",
     "icon.svg",
     "README.md",
@@ -34,7 +35,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node scripts/check-client.mjs"
+    "check": "node scripts/check-client.mjs",
+    "test": "node --test tests/*.test.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",

@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:74529e1fb540 -->
+<!-- translated-from: README.md sha256:a32ea6a884aa -->
 
 DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
@@ -27,7 +27,7 @@ DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 �
 - **SRT 내보내기**: UTF-8 BOM과 CRLF를 사용하며, 내보내기 전에 프래그먼트 커버리지를 검증합니다.
 - **파일 찾아보기**: 내장 브라우저로 빠른 위치를 제공하고 마지막 디렉터리를 기억합니다.
 
-미구현: 용어집, 자동 번역, ASS 내보내기.
+미구현: 자동 번역, ASS 내보내기(중국어는 `subtitle_review`로 반영).
 
 ## 설치
 
@@ -65,6 +65,8 @@ DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정
 | `subtitle_transcribe` | 영상 또는 오디오를 `asr.json`으로 전사 |
 | `subtitle_job` | 작업 진행률과 결과(`waitSeconds`로 대기) |
 | `subtitle_export` | `asr.json`과 큐 파일로 SRT 내보내기(커버리지 검증) |
+| `subtitle_review` | 배치 교정: 배치 가져오기, 반환된 줄 반영, 커버리지·용어 검증([docs/REVIEW.md](docs/REVIEW.md)) |
+| `subtitle_glossary` | 용어집: 조회, CSV 내보내기, 파일 또는 온라인 URL에서 가져와 병합 |
 
 ## 데이터와 API
 
@@ -104,7 +106,8 @@ DSH의 메인 패널과 왼쪽 내비게이션 항목으로 등록되며, 설정
 
 - **Windows 전용**: ffmpeg 패키지와 경로 처리가 Windows를 전제로 합니다.
 - **구간 단위 시각**: transformers 5.x와 kotoba-whisper의 `return_timestamps="word"`는 `IndexError`를 발생시키므로 프래그먼트마다 시작·종료 시각만 있고 단어 단위 시각은 없습니다.
-- **자동 번역과 용어집 없음**: 중국어는 세션의 모델이 교정해 `cues.json`에 기록합니다.
+- **자동 번역 없음**: `subtitle_review` 배치 교정과 `glossary.json` 용어 강제를 제공하지만,
+  중국어 본문은 세션의 모델이 생성합니다.
 - 첫 설치에 약 3 GB(CUDA 빌드와 모델)를 내려받으며 안정적인 회선이 필요합니다.
 
 ## 개발

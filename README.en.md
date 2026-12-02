@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:74529e1fb540 -->
+<!-- translated-from: README.md sha256:a32ea6a884aa -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -37,7 +37,7 @@ video/audio ──ffmpeg──▶ 16 kHz wav ──energy VAD + Whisper──▶
 - **SRT export**: UTF-8 BOM with CRLF line endings, validated against fragment coverage.
 - **File browser**: in-app picker with quick locations that remembers the last directory.
 
-Not implemented yet: glossary, automatic translation, ASS export.
+Not implemented yet: automatic translation and ASS export; the Chinese text is filled in through `subtitle_review`.
 
 ## Installation
 
@@ -81,6 +81,8 @@ provides a settings section and a right-sidebar tab. From top to bottom:
 | `subtitle_transcribe` | transcribe a video or audio file into `asr.json` |
 | `subtitle_job` | job progress and result (`waitSeconds` blocks) |
 | `subtitle_export` | build the bilingual SRT from `asr.json` and cue files (coverage validated) |
+| `subtitle_review` | batch review: take a batch, apply the returned lines, validate coverage and glossary ([docs/REVIEW.md](docs/REVIEW.md)) |
+| `subtitle_glossary` | glossary: show, export to CSV, import and merge from a file or an online URL |
 
 ## Data and routes
 
@@ -133,8 +135,8 @@ installation. A migration leaves a pointer to the new location at
 - **Segment timestamps**: `return_timestamps="word"` raises `IndexError` with
   transformers 5.x and this model, so each fragment has a start and end but no per-word
   timing.
-- **No automatic translation or glossary**: the Chinese side is proofread by a model in
-  the session and written back to `cues.json`.
+- **No automatic translation**: the plugin provides the `subtitle_review` batch workflow
+  and `glossary.json` enforcement; the Chinese text still comes from the model in the session.
 - The first install downloads about 3 GB (the CUDA build and the model) and needs a stable
   network.
 
