@@ -6,6 +6,8 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-03
+
 ### Added
 
 - A Usage guide in the panel (footer button, full workflow and caveats) and a Getting
@@ -157,7 +159,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.1.0
