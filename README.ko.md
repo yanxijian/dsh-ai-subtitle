@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:18d65a239037 -->
+<!-- translated-from: README.md sha256:f3562069ca01 -->
 
 DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
@@ -54,6 +54,7 @@ DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 �
 - API key를 저장하지 않습니다(자격 증명은 DSH가 관리);
 - 프로젝트 기본 위치는 「문서\\DshSubtitle\\projects」이며 패널에서 변경하거나 열 수 있습니다;
 - 몇 시간짜리 영상은 전사에 시간이 걸리므로 먼저 전사한 뒤 여러 배치로 나눠 번역하는 편이 좋습니다;
+- 패널 API는 DSH 페이지의 동일 출처 요청만 허용합니다. 다른 프로그램이 직접 호출하면 거부됩니다.
 - 프로젝트 삭제 시 「목록에서 제거」와 「로컬 파일까지 삭제」를 고를 수 있으며 후자는 되돌릴 수 없습니다.
 
 ## 설치

@@ -7,6 +7,7 @@ import { DEFAULT_MODEL } from './installer.js'
 import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, toSrt, validateCues } from './cues.js'
 import { forgetProject, loadRegistry, patchProject } from './registry.js'
 import { defaultProjectsDir } from './paths.js'
+import { rejectRequest } from './admission.js'
 import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
@@ -357,8 +358,19 @@ function projectDetail(dir, limit = 300) {
  * Local JSON API for the studio panel. Registered as a handler route because the
  * panel needs POST for install, transcribe, import, save and export.
  */
-export function registerApi(ctx, runtimeFor, modelContext) {
+export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
   const handler = async (request, response) => {
+    // Same-origin panel requests carry the host's auth cookie; anything else is
+    // refused before it can reach a route that changes files.
+    const connection = typeof connectionFor === 'function'
+      ? connectionFor()
+      : typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+    const rejection = rejectRequest(connection, request)
+    if (rejection !== null) {
+      response.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(rejection === 401 ? 'unauthorized' : 'forbidden')
+      return
+    }
     const url = new URL(request.url || '/', 'http://local')
     const path = url.pathname.slice(PREFIX.length) || '/'
     const runtime = runtimeFor(url.searchParams.get('installDir') || undefined)

@@ -66,10 +66,23 @@ export function apply(ctx, config = {}) {
     return llmCtx
   }
 
+  // The panel routes must not be reachable from another origin, so the API
+  // defers to the Host's connection admission when the composition provides it.
+  let connectionCtx = null
+  ctx.inject(['connection'], (scoped) => {
+    scoped.effect(() => {
+      connectionCtx = scoped
+      return () => {
+        connectionCtx = null
+      }
+    })
+  })
+  const connectionService = () => (connectionCtx ? connectionCtx.connection : undefined)
+
   // The sidebar panel talks to the Host over these local JSON routes. The
   // plugin still works without a web server (headless profiles just skip it).
   ctx.inject(['webServer'], (scoped) => {
-    scoped.effect(() => registerApi(scoped, runtimeFor, modelContext))
+    scoped.effect(() => registerApi(scoped, runtimeFor, modelContext, connectionService))
   })
 
   ctx.tools.register(defineTool({

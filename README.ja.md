@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:18d65a239037 -->
+<!-- translated-from: README.md sha256:f3562069ca01 -->
 
 DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日中バイリンガルの SRT に変換します。必要なランタイム（ffmpeg、CPython、PyTorch、transformers）は指定ディレクトリにすべて導入されるため、Python・ffmpeg・モデルを事前に用意する必要はありません。
 
@@ -54,6 +54,7 @@ DeepSeek Harness（DSH）の字幕プラグインです。日本語動画を日�
 - API key は保存しません（認証情報は DSH が管理）；
 - プロジェクトは既定で「ドキュメント\\DshSubtitle\\projects」。パネルから変更・オープンできます；
 - 数時間の動画は時間がかかるため、先に文字起こしを済ませてから分割して翻訳するのがおすすめです；
+- パネルの API は DSH ページからの同一オリジン要求のみ受け付けます。他のプログラムからの直接呼び出しは拒否されます。
 - プロジェクト削除は「一覧から外す」と「ローカルファイルも削除」を選べます。後者は元に戻せません。
 
 ## 導入
