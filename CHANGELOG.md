@@ -6,6 +6,21 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+### Fixed
+
+- The panel's HTTP routes now require the Host's connection admission
+  (`ctx.connection.requestRejection`): same-origin requests from the DSH page carry the
+  auth cookie, while another program, or a page on another origin, is refused before it
+  can reach a route that changes files. Compositions without the service fall back to
+  refusing cross-site and foreign-origin requests.
+
+### Decisions
+
+- The guard defers to the Host instead of inventing a token: DSH already owns browser
+  authentication, and a second credential would only add a place to leak it.
+
 ## [0.3.1] - 2026-12-03
 
 ### Added
@@ -159,7 +174,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.2.0

@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:18d65a239037 -->
+<!-- translated-from: README.md sha256:f3562069ca01 -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -79,6 +79,8 @@ and exports the same format.
 - projects default to `Documents\\DshSubtitle\\projects` and can be changed or opened from
   the panel;
 - hour-long videos take a while to transcribe; transcribe first, then translate in batches;
+- the panel API accepts only same-origin requests from the DSH page; another program calling
+  it directly is refused;
 - deleting a project offers "remove from list" or "delete the local files"; the second
   cannot be undone.
 
