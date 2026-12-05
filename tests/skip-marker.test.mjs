@@ -19,7 +19,7 @@ describe('separator before a full clause', () => {
     const a = { from: 1, to: 1, jp: 'どうぞ', zh: '请' }
     const b = { from: 2, to: 2, jp: '本当に', zh: '真的不紧张吗' }
     const { cues } = mergeShortCues([a, b], fragments)
-    assert.equal(cues[0].zh, '请。真的不紧张吗')
+    assert.equal(cues[0].zh, '请。真的不紧张吗？')
   })
 
   it('keeps two short words together', () => {

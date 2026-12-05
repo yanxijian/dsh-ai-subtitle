@@ -1,5 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
+import { endsWithQuestion, normalizeTerminal } from './punct.js'
+
 export function loadCues(paths) {
   const cues = []
   for (const path of paths) {
@@ -287,6 +289,10 @@ export function mergeShortCues(cues, fragments, options = {}) {
       // them into one.
       && String(previous.zh || '') !== String(cue.zh || '')
       && String(previous.jp || '') !== String(cue.jp || '')
+      // A question followed by an answer is two utterances; merging them puts
+      // the question mark in the middle of the line.
+      && !endsWithQuestion(previous.zh)
+      && !endsWithQuestion(previous.jp)
       && String(previous.zh).length <= maxEachChars
       && String(cue.zh).length <= maxEachChars
       && String(previous.zh).length + String(cue.zh).length <= maxCombinedChars
@@ -302,7 +308,10 @@ export function mergeShortCues(cues, fragments, options = {}) {
     }
     merged.push({ ...cue })
   }
-  return { cues: merged, merged: count }
+  return {
+    cues: merged.map((cue) => (cue.skip ? cue : { ...cue, zh: normalizeTerminal(cue.zh, cue.jp) })),
+    merged: count,
+  }
 }
 
 /** Join two clauses, keeping a separator when the left side would otherwise run on. */

@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describeCoverageErrors, validateCues } from './cues.js'
+import { normalizeTerminal } from './punct.js'
 import { applyCorrections, checkTerms, glossaryPath, loadGlossary, termsInText } from './glossary.js'
 
 export const MAX_FRAGMENTS = 60
@@ -226,7 +227,7 @@ export function applyBatch(projectDir, options = {}) {
     correctionHits.push(...corrected.hits)
     const check = checkTerms(corrected.text, row.zh, glossary.terms)
     termMissing.push(...check.missing)
-    return { ...row, jp: corrected.text }
+    return { ...row, jp: corrected.text, zh: normalizeTerminal(row.zh, corrected.text) }
   })
 
   if (glossary.strict && termMissing.length > 0) {

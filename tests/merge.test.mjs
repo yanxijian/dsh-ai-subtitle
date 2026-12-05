@@ -43,11 +43,19 @@ describe('mergeShortCues', () => {
     const { merged } = mergeShortCues([cue(1, 1, '好'), cue(2, 2, '的')], wide)
     assert.equal(merged, 0)
   })
-  it('adds a separator when two clauses would run together', () => {
+  it('does not merge a question with the line that follows', () => {
     const a = { from: 1, to: 1, jp: 'まってた', zh: '等了吗？' }
     const b = { from: 2, to: 2, jp: 'まってました', zh: '等了呢' }
     const { cues } = mergeShortCues([a, b], fragments)
-    assert.equal(cues[0].zh, '等了吗？等了呢')
+    assert.equal(cues.length, 2)
+    assert.equal(cues[0].zh, '等了吗？')
+  })
+
+  it('adds a separator when two statements would run together', () => {
+    const a = { from: 1, to: 1, jp: 'そう', zh: '这样' }
+    const b = { from: 2, to: 2, jp: 'なるほど', zh: '原来如此' }
+    const { cues } = mergeShortCues([a, b], fragments)
+    assert.equal(cues[0].zh, '这样。原来如此')
   })
 
   it('uses a period when the left clause is complete', () => {
@@ -68,11 +76,11 @@ describe('mergeShortCues', () => {
     const { cues } = mergeShortCues([a, b], fragments)
     assert.equal(cues[0].jp, 'ごめん。おれは')
   })
-  it('does not add a period after half-width punctuation', () => {
+  it('keeps a half-width question mark when the line stays alone', () => {
     const a = { from: 1, to: 1, jp: 'まってた?', zh: '等了吗？' }
     const b = { from: 2, to: 2, jp: 'まってました', zh: '等了呢' }
     const { cues } = mergeShortCues([a, b], fragments)
-    assert.equal(cues[0].jp, 'まってた?まってました')
+    assert.equal(cues[0].jp, 'まってた?')
   })
   it('never merges a skip cue', () => {
     const { merged } = mergeShortCues([cue(1, 1, '好'), cue(2, 2, '', { skip: true })], fragments)
