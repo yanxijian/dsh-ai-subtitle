@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { feedbackForBatch } from './feedback.js'
 import { loadHints } from './hints.js'
 import { glossaryPath, loadGlossary, termsInText } from './glossary.js'
-import { applyBatch, loadProject, nextBatch, planBatches, renderBatch } from './review.js'
+import { applyBatch, loadProject, nextBatch, planBatches, renderBatch, salvageLines } from './review.js'
 
 const SYSTEM_PROMPT = [
   '你是专业的日语视频字幕翻译，把日文逐条翻译成简体中文。',
@@ -155,7 +155,13 @@ export async function translateBatch(ctx, projectDir, options = {}) {
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
   const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode)
   const raw = await completeText(ctx, route, { prompt, signal: options.signal })
-  const lines = stripFence(raw)
+  const text = stripFence(raw)
+  const lines = salvageLines(text)
+  if (!lines) {
+    throw new Error(
+      `模型没有按格式返回（${route.provider}/${route.model}）。原始回复的前 200 字：${text.slice(0, 200)}`,
+    )
+  }
   const applied = applyBatch(projectDir, { batch: batch.id, lines })
   saveRoute(projectDir, route)
   return { ...applied, route: `${route.provider}/${route.model}`, feedback: feedback.length }

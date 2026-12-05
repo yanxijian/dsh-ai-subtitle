@@ -97,6 +97,25 @@ export function renderBatch(batch, fragments, cues, glossary, hints) {
   return lines.join('\n')
 }
 
+/**
+ * Keep only the lines that look like batch rows, so a model that wraps its answer
+ * in prose or a numbered list still lands. Returns '' when nothing matches.
+ * @param text - raw model output.
+ * @returns the salvaged row text, one row per line.
+ */
+export function salvageLines(text) {
+  const kept = []
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    let line = raw.trim()
+    if (!line) continue
+    line = line.replace(/^[-*•]\s+/, '').replace(/^\d+[.)]\s+(?=\d)/, '')
+    line = line.replace(/^(\d+(?:\s*-\s*\d+)?)\s*\|\s*/, '$1|')
+    line = line.replace(/\s*\|\s*/g, '|')
+    if (BATCH_LINE.test(line)) kept.push(line)
+  }
+  return kept.join('\n')
+}
+
 export function parseLines(text) {
   const rows = []
   const errors = []
