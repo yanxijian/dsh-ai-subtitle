@@ -32,7 +32,7 @@ export function buildResplitPrompt(cue) {
   return PROMPT.replace('{jp}', String(cue.jp || '')).replace('{zh}', String(cue.zh || ''))
 }
 
-/** Parse "1|日文|中文" lines; returns [] when the reply is unusable. */
+/** Parse "1|jp|zh" lines; returns [] when the reply is unusable. */
 export function parseResplit(text) {
   const rows = []
   for (const raw of String(text || '').split(/\r?\n/)) {

@@ -6,6 +6,14 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-06
+
+### Fixed
+
+- Export notices printed two absolute paths, which widened the panel and shifted
+  the layout when the message appeared. They now show file names only, and the
+  notice row keeps its height so a new message cannot move the page.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added
@@ -225,7 +233,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.1
 [0.4.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.0
 [0.3.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.3
 [0.3.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.2

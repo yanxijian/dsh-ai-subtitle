@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-06c'
+    const BUILD = 'ui-2026-12-06e'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
         // diagnostics only
       }
     }
+
+    const shortPath = (value) => String(value || "").split(/[\\/]/).filter(Boolean).pop() || String(value || "")
 
     const MOUNT_GUARD = { start: 0, count: 0 }
     /** Stop rendering when the panel is remounted in a loop, which freezes the page. */
@@ -939,8 +941,9 @@ window.__ModuleLoader__.load({
           setNotice('导出失败：' + result.error)
           return
         }
-        const renamed = result.backup ? '；旧字幕已改名为 ' + result.backup : ''
-        setNotice('已导出 ' + result.stats.cues + ' 条字幕：' + result.out + renamed)
+        const renamed = result.backup ? '；旧字幕改名为 ' + shortPath(result.backup) : ''
+        const where = location === 'video' ? '视频目录' : '项目目录'
+        setNotice('已导出 ' + result.stats.cues + ' 条字幕到' + where + '：' + shortPath(result.out) + renamed)
         refresh()
       }
 
@@ -1250,8 +1253,9 @@ window.__ModuleLoader__.load({
           setNotice('导出失败：' + result.error + (result.details ? '（' + result.details.join('; ') + '）' : ''))
           return
         }
-        const renamed = result.backup ? '；旧字幕已改名为 ' + result.backup : ''
-        setNotice('已导出：' + result.out + '（' + result.stats.cues + ' 条）' + renamed)
+        const renamed = result.backup ? '；旧字幕改名为 ' + shortPath(result.backup) : ''
+        const where = location === 'video' ? '视频目录' : '项目目录'
+        setNotice('已导出 ' + result.stats.cues + ' 条字幕到' + where + '：' + shortPath(result.out) + renamed)
         openProject(detail)
         refresh()
       }
@@ -2416,8 +2420,18 @@ window.__ModuleLoader__.load({
             })
           : null,
 
-        notice ? h('div', { style: { ...code, marginTop: 4 } }, notice) : null,
-        error ? h('div', { style: { ...code, color: tokens.danger, marginTop: 4 } }, '接口错误：' + error) : null,
+        h(
+          'div',
+          { style: { minHeight: 18, marginTop: 4 } },
+          notice
+            ? h(
+                'div',
+                { style: { ...code, maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', userSelect: 'text' } },
+                notice,
+              )
+            : null,
+          error ? h('div', { style: { ...code, color: tokens.danger } }, '接口错误：' + error) : null,
+        ),
       )
     }
 
