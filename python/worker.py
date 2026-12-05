@@ -80,7 +80,7 @@ def speech_regions(audio, rate=16000, frame_ms=20, min_speech=0.18, min_gap=0.45
     return result
 
 
-def split_long(audio, start_s, end_s, rate=16000, limit=28.0):
+def split_long(audio, start_s, end_s, rate=16000, limit=12.0):
     """Split a region longer than the model window at its quietest frame."""
     if end_s - start_s <= limit:
         return [(start_s, end_s)]
