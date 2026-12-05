@@ -4,7 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 import { homedir } from 'node:os'
 import { cancelJob, getJob, listJobs, describeJob, removeFinishedJobs, removeJob, startJob } from './jobs.js'
 import { DEFAULT_MODEL } from './installer.js'
-import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, mergeShortCues, splitLongCues, toSrt, validateCues } from './cues.js'
+import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, mergeShortCues, splitLongCues, toSrt, trimQuietCues, validateCues } from './cues.js'
 import { forgetProject, loadRegistry, patchProject } from './registry.js'
 import { defaultProjectsDir } from './paths.js'
 import { rejectRequest } from './admission.js'
@@ -15,7 +15,7 @@ import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatc
 import { buildPrompt, resolveRoute, saveRoute, translateBatch, translateRemaining } from './llm.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
 import { loadHints, saveHints } from './hints.js'
-import { absorbProjectTerms, loadLibrary, removeHintPreset, removeTerm, saveHintPreset, upsertTerm } from './library.js'
+import { addSetTerm, createSet, deleteSet, effectiveSetIds, loadLibrary, loadLibraryAtRoot, removeSetHint, removeSetTerm, renameSet, saveSetHint, selectedHints, setDefault, updateSetTerm } from './library.js'
 
 import { fetchGlossaryText, fromCsv, glossaryPath, loadGlossary, mergeGlossary, saveGlossary, toCsv } from './glossary.js'
 
@@ -673,44 +673,62 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       if (method === 'GET' && path === '/library') {
         const url = new URL(request.url, 'http://local')
         const dir = url.searchParams.get('dir')
-        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!dir) return send(response, { library: loadLibraryAtRoot(rootPath) })
         if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
-        return send(response, { library: loadLibrary(resolve(dir)) })
+        const project = resolve(dir)
+        return send(response, {
+          library: loadLibrary(project),
+          selected: loadGlossary(glossaryPath(project)).sets || [],
+        })
       }
 
       if (method === 'POST' && path === '/library') {
         const payload = await readBody(request)
-        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
-        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
-        const dir = resolve(payload.dir)
+        if (payload.dir && !inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = payload.dir ? resolve(payload.dir) : join(rootPath, '_')
         try {
-          if (payload.action === 'add-term') {
-            return send(response, { library: upsertTerm(dir, payload) })
-          }
-          if (payload.action === 'remove-term') {
-            return send(response, { library: removeTerm(dir, payload.jp) })
-          }
-          if (payload.action === 'absorb-project') {
-            const file = glossaryPath(dir)
-            const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { terms: [] }
-            return send(response, { library: absorbProjectTerms(dir, Array.isArray(raw.terms) ? raw.terms : []) })
-          }
-          if (payload.action === 'save-hint') {
-            return send(response, { library: saveHintPreset(dir, payload) })
-          }
-          if (payload.action === 'remove-hint') {
-            return send(response, { library: removeHintPreset(dir, payload.name) })
+          if (payload.action === 'create-set') return send(response, { library: createSet(dir, payload.title, payload.default === true) })
+          if (payload.action === 'rename-set') return send(response, { library: renameSet(dir, payload.id, payload.title) })
+          if (payload.action === 'delete-set') return send(response, { library: deleteSet(dir, payload.id) })
+          if (payload.action === 'set-default') return send(response, { library: setDefault(dir, payload.id, payload.default === true) })
+          if (payload.action === 'add-term') return send(response, { library: addSetTerm(dir, payload.id, payload) })
+          if (payload.action === 'remove-term') return send(response, { library: removeSetTerm(dir, payload.id, payload.jp) })
+          if (payload.action === 'update-term') return send(response, { library: updateSetTerm(dir, payload.id, payload.fromJp, payload) })
+          if (payload.action === 'save-hint') return send(response, { library: saveSetHint(dir, payload.id, payload) })
+          if (payload.action === 'remove-hint') return send(response, { library: removeSetHint(dir, payload.id, payload.name) })
+          if (payload.action === 'save-project-hint') {
+            if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+            const hints = loadHints(resolve(payload.dir))
+            return send(response, { library: saveSetHint(dir, payload.id, { name: payload.name, tags: hints.tags || [], note: hints.note || '' }) })
           }
           if (payload.action === 'apply-hint') {
-            const preset = loadLibrary(dir).hints.find((item) => item.name === payload.name)
+            if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+            const project = resolve(payload.dir)
+            const selected = loadGlossary(glossaryPath(project)).sets || []
+            const library = loadLibrary(project)
+            const preset = selectedHints(library, effectiveSetIds(library, selected)).find(
+              (item) => item.name === payload.name && item.setId === payload.id,
+            )
             if (!preset) return send(response, { error: '模板不存在' }, 400)
-            saveHints(dir, { tags: preset.tags || [], note: preset.note || '' })
+            saveHints(project, { tags: preset.tags || [], note: preset.note || '' })
             return send(response, { ok: true })
           }
           return send(response, { error: 'unknown action' }, 400)
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)
         }
+      }
+
+      if (method === 'POST' && path === '/glossary/sets') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const project = resolve(payload.dir)
+        const file = glossaryPath(project)
+        const current = loadGlossary(file)
+        const sets = Array.isArray(payload.sets) ? payload.sets.filter((id) => typeof id === 'string' && id) : []
+        saveGlossary(file, { ...current, sets })
+        return send(response, { ok: true, sets })
       }
 
       if (method === 'POST' && path === '/glossary/import') {
@@ -911,13 +929,15 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
         if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
         const result = mergeShortCues(cues, asr.fragments, payload)
+  const trimmed = trimQuietCues(result.cues, asr.fragments)
+  result.cues = trimmed.cues
         const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
         if (!check.ok) {
           return send(response, { error: '合并后字幕不连续', details: describeCoverageErrors(check.errors) }, 400)
         }
         copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
         writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
-        return send(response, { ok: true, before: cues.length, after: result.cues.length, merged: result.merged })
+        return send(response, { ok: true, before: cues.length, after: result.cues.length, merged: result.merged, trimmed: trimmed.trimmed })
       }
 
       if (method === 'POST' && path === '/review/split') {

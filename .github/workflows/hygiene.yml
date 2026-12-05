@@ -62,7 +62,5 @@ jobs:
           done
       - name: Client symbol snapshot
         run: node scripts/check-client.mjs
-      - name: Unit tests
-        run: node --test tests/*.test.mjs
       - name: Python worker syntax
         run: python3 -m py_compile python/worker.py

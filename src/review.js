@@ -74,7 +74,12 @@ export function renderBatch(batch, fragments, cues, glossary, hints) {
     `# batch ${batch.id} · ${batch.fragments} fragments · ${clock(first.start)}-${clock(last.end)} · ${batch.chars} jp chars`,
   ]
 
-  const terms = glossary ? termsInText(fragments.slice(batch.from - 1, batch.to).map((item) => item.text).join(''), glossary.terms) : []
+  // Corrections must run before the model sees the text; otherwise it translates
+  // the misheard name and the corrected spelling never reaches the Chinese line.
+  const fix = (value) => (glossary ? applyCorrections(String(value || ''), glossary.corrections).text : String(value || ''))
+  const terms = glossary
+    ? termsInText(fragments.slice(batch.from - 1, batch.to).map((item) => fix(item.text)).join(''), glossary.terms)
+    : []
   if (terms.length > 0) lines.push(`# terms: ${terms.map((term) => `${term.jp}→${term.zh}`).join('; ')}`)
   if (hints && (hints.tags.length > 0 || hints.note)) {
     const context = []
@@ -88,11 +93,15 @@ export function renderBatch(batch, fragments, cues, glossary, hints) {
   while (index <= batch.to) {
     const cue = byFragment(index)
     if (cue) {
-      lines.push(cue.skip === true ? `${cue.from}-${cue.to}|<skip>` : `${cue.from}-${cue.to}|${cue.jp}|${cue.zh ?? ''}`)
+      lines.push(
+        cue.skip === true
+          ? `${cue.from}-${cue.to}|<skip>`
+          : `${cue.from}-${cue.to}|${fix(cue.jp)}|${cue.zh ?? ''}`,
+      )
       index = Number(cue.to) + 1
       continue
     }
-    lines.push(`${index}|${fragments[index - 1].text}`)
+    lines.push(`${index}|${fix(fragments[index - 1].text)}`)
     index += 1
   }
   return lines.join('\n')

@@ -270,6 +270,9 @@ export function mergeShortCues(cues, fragments, options = {}) {
   const maxEachChars = options.maxEachChars ?? 10
   const maxCombinedChars = options.maxCombinedChars ?? 24
   const maxSpanMs = options.maxSpanMs ?? 6500
+  // Interjections stay on their own line instead of disappearing into the next
+  // sentence; merging two of them still works when both are longer than this.
+  const keepStandaloneChars = options.keepStandaloneChars ?? 3
   const startMs = (cue) => Math.round((cue.start !== undefined ? Number(cue.start) : fragments[cue.from - 1].start) * 1000)
   const endMs = (cue) => Math.round((cue.end !== undefined ? Number(cue.end) : fragments[cue.to - 1].end) * 1000)
   const mergeable = (cue) => !cue.skip && cue.start === undefined && cue.end === undefined && String(cue.zh || '').trim() !== ''
@@ -293,6 +296,8 @@ export function mergeShortCues(cues, fragments, options = {}) {
       // the question mark in the middle of the line.
       && !endsWithQuestion(previous.zh)
       && !endsWithQuestion(previous.jp)
+      && String(previous.zh).length > keepStandaloneChars
+      && String(cue.zh).length > keepStandaloneChars
       && String(previous.zh).length <= maxEachChars
       && String(cue.zh).length <= maxEachChars
       && String(previous.zh).length + String(cue.zh).length <= maxCombinedChars
@@ -407,6 +412,30 @@ function splitJapanese(value, count) {
  * @param fragments - asr fragments, for the original time span.
  * @param options - maxZh (default 24), maxSeconds (default 10).
  */
+/**
+ * A short line that spans a long stretch usually means silence or music was
+ * folded into the fragment. Trim its end so one word does not sit on screen
+ * for half a minute.
+ */
+export function trimQuietCues(cues, fragments, options = {}) {
+  const maxSeconds = options.maxSeconds ?? 12
+  const keepSeconds = options.keepSeconds ?? 6
+  const maxChars = options.maxChars ?? 4
+  const startOf = (cue) => (cue.start !== undefined ? Number(cue.start) : fragments[cue.from - 1].start)
+  const endOf = (cue) => (cue.end !== undefined ? Number(cue.end) : fragments[cue.to - 1].end)
+  let trimmed = 0
+  const next = cues.map((cue) => {
+    if (cue.skip) return cue
+    if (String(cue.zh || '').trim().length > maxChars) return cue
+    const start = startOf(cue)
+    const end = endOf(cue)
+    if (end - start <= maxSeconds) return cue
+    trimmed += 1
+    return { ...cue, end: Math.min(end, start + keepSeconds) }
+  })
+  return { cues: next, trimmed }
+}
+
 export function splitLongCues(cues, fragments, options = {}) {
   const maxZh = options.maxZh ?? 24
   const result = []

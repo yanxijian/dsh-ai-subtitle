@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { loadLibrary } from './library.js'
+import { effectiveSetIds, loadLibrary, selectedCorrections, selectedTerms } from './library.js'
 import { join } from 'node:path'
 
 /**
@@ -56,6 +56,7 @@ function readGlossary(path) {
     path,
     exists: true,
     strict: data.strict === true,
+    sets: Array.isArray(data.sets) ? data.sets.filter((id) => typeof id === 'string' && id) : [],
     terms,
     corrections,
     errors,
@@ -71,11 +72,14 @@ export function loadGlossary(path) {
   const glossary = readGlossary(path)
   if (path && basename(path) === 'glossary.json' && Array.isArray(glossary.terms)) {
     const library = loadLibrary(dirname(path))
-    if (library.terms.length > 0) {
-      const known = new Set(glossary.terms.map((term) => term.jp))
-      const extra = library.terms.filter((term) => !known.has(term.jp))
-      if (extra.length > 0) glossary.terms = [...glossary.terms, ...extra]
-    }
+    const extra = selectedTerms(library, effectiveSetIds(library, glossary.sets || [])).filter(
+      (term) => !glossary.terms.some((item) => item.jp === term.jp),
+    )
+    if (extra.length > 0) glossary.terms = [...glossary.terms, ...extra]
+    const rules = selectedCorrections(library, effectiveSetIds(library, glossary.sets || [])).filter(
+      (rule) => !glossary.corrections.some((item) => item.from === rule.from),
+    )
+    if (rules.length > 0) glossary.corrections = [...glossary.corrections, ...rules]
   }
   return glossary
 }
@@ -246,13 +250,13 @@ export function mergeGlossary(existing, incoming, options = {}) {
   }
 
   return {
-    glossary: { version: 1, strict: existing.strict, terms, corrections },
+    glossary: { version: 1, strict: existing.strict, sets: existing.sets || [], terms, corrections },
     summary: { added, updated, merged: merge, total: terms.length + corrections.length },
   }
 }
 
 export function saveGlossary(path, glossary) {
-  const payload = { version: 1, strict: glossary.strict === true, terms: glossary.terms, corrections: glossary.corrections }
+  const payload = { version: 1, strict: glossary.strict === true, sets: Array.isArray(glossary.sets) ? glossary.sets : [], terms: glossary.terms, corrections: glossary.corrections }
   writeFileSync(path, JSON.stringify(payload, null, 2) + '\n', 'utf8')
   return payload
 }

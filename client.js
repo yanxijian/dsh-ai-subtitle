@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-06e'
+    const BUILD = 'ui-2026-12-06n'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -456,10 +456,18 @@ window.__ModuleLoader__.load({
       const [contextDialog, setContextDialog] = useState(false)
       const [glossaryInfo, setGlossaryInfo] = useState(null)
       const [glossaryText, setGlossaryText] = useState('')
-      const [library, setLibrary] = useState({ terms: [], hints: [] })
+      const [library, setLibrary] = useState({ version: 2, sets: [] })
       const [libJp, setLibJp] = useState('')
       const [libZh, setLibZh] = useState('')
       const [hintName, setHintName] = useState('')
+      const [libraryOpen, setLibraryOpen] = useState(false)
+      const [selectedSets, setSelectedSets] = useState([])
+      const [libSetId, setLibSetId] = useState('')
+      const [newSetTitle, setNewSetTitle] = useState('')
+      const [newSetDefault, setNewSetDefault] = useState(false)
+      const [editTerm, setEditTerm] = useState(null)
+      const [editHint, setEditHint] = useState(null)
+      const [setTitleDraft, setSetTitleDraft] = useState('')
       const [proofread, setProofread] = useState(true)
       const [fastTranslate, setFastTranslate] = useState(false)
       const [feedbackDraft, setFeedbackDraft] = useState({})
@@ -495,7 +503,10 @@ window.__ModuleLoader__.load({
       const mounted = useRef(true)
 
       const inFlight = useRef(false)
+      const lastStatus = useRef('')
+      const lastProjects = useRef('')
       const refresh = useCallback(async () => {
+        if (typeof document !== 'undefined' && document.hidden) return
         if (inFlight.current) return
         inFlight.current = true
         try {
@@ -504,13 +515,23 @@ window.__ModuleLoader__.load({
           if (!mounted.current) return
           if (next.error) setError(String(next.error))
           else {
-            setStatus(next)
+            const signature = JSON.stringify(next)
+            if (signature !== lastStatus.current) {
+              lastStatus.current = signature
+              setStatus(next)
+            }
             setError('')
             if (!installDir) setInstallDir(next.root)
           }
           if (next.error) trace('status:error ' + next.error)
           const list = await callApi('/projects')
-          if (mounted.current && Array.isArray(list.projects)) setProjects(list.projects)
+          if (mounted.current && Array.isArray(list.projects)) {
+            const signature = JSON.stringify(list.projects)
+            if (signature !== lastProjects.current) {
+              lastProjects.current = signature
+              setProjects(list.projects)
+            }
+          }
         } finally {
           inFlight.current = false
         }
@@ -520,12 +541,20 @@ window.__ModuleLoader__.load({
         mounted.current = true
         refresh()
         loadProjectsInfo()
-        const timer = setInterval(refresh, 5000)
+        const timer = setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return
+          refresh()
+        }, 5000)
+        const onVisible = () => {
+          if (typeof document !== 'undefined' && !document.hidden) refresh()
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
         trace('body:mounted')
         return () => {
           mounted.current = false
           clearInterval(timer)
-          trace('body:unmounted')
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+        trace('body:unmounted')
         }
       }, [refresh])
 
@@ -682,40 +711,178 @@ window.__ModuleLoader__.load({
       const libraryAction = async (payload) => {
         const result = await callApi('/library', { method: 'POST', body: JSON.stringify({ dir: detail.dir, ...payload }) })
         if (result.error) {
-          setNotice('常用术语：' + result.error)
+          setNotice('术语库：' + result.error)
           return false
         }
         if (result.library) setLibrary(result.library)
         return true
       }
 
-      const addLibraryTerm = async () => {
-        if (!libJp.trim() || !libZh.trim()) return
-        if (await libraryAction({ action: 'add-term', jp: libJp.trim(), zh: libZh.trim() })) {
+      const openLibrary = async () => {
+        setLibraryOpen(true)
+        const result = await callApi('/library')
+        if (result.error) setNotice('术语库：' + result.error)
+        else if (result.library) {
+          setLibrary(result.library)
+          if (!libSetId && result.library.sets.length > 0) {
+            setLibSetId(result.library.sets[0].id)
+            setSetTitleDraft(result.library.sets[0].title)
+          }
+        }
+      }
+
+      const globalLibraryAction = async (payload) => {
+        const result = await callApi('/library', { method: 'POST', body: JSON.stringify(payload) })
+        if (result.error) {
+          setNotice('术语库：' + result.error)
+          return false
+        }
+        if (result.library) setLibrary(result.library)
+        return true
+      }
+
+      const addGlobalSet = async () => {
+        const title = newSetTitle.trim()
+        if (!title) {
+          setNotice('先给套起个名字，比如人名')
+          return
+        }
+        const result = await callApi('/library', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'create-set', title, default: newSetDefault }),
+        })
+        if (result.error) {
+          setNotice('术语库：' + result.error)
+          return
+        }
+        setLibrary(result.library)
+        setNewSetTitle('')
+        setNewSetDefault(false)
+        const created = result.library.sets[result.library.sets.length - 1]
+        if (created) {
+          setLibSetId(created.id)
+          setSetTitleDraft(created.title)
+        }
+      }
+
+      const renameGlobalSet = async () => {
+        const title = setTitleDraft.trim()
+        if (!libSetId || !title) return
+        if (await globalLibraryAction({ action: 'rename-set', id: libSetId, title })) setNotice('已改名：' + title)
+      }
+
+      const deleteGlobalSet = async () => {
+        if (!libSetId) return
+        if (!window.confirm('删除这个套？里面的术语和模板会一起删除。')) return
+        if (await globalLibraryAction({ action: 'delete-set', id: libSetId })) {
+          setLibSetId('')
+          setSetTitleDraft('')
+        }
+      }
+
+      const toggleDefault = async () => {
+        if (!libSetId || !currentSet) return
+        if (await globalLibraryAction({ action: 'set-default', id: libSetId, default: !currentSet.default })) {
+          setNotice(currentSet.default ? '已取消默认套' : '已设为默认套')
+        }
+      }
+
+      const saveTermEdit = async () => {
+        if (!editTerm || !libSetId) return
+        if (!editTerm.jp.trim() || !editTerm.zh.trim()) {
+          setNotice('日文和中文都要填')
+          return
+        }
+        const ok = await globalLibraryAction({
+          action: 'update-term',
+          id: libSetId,
+          fromJp: editTerm.fromJp,
+          jp: editTerm.jp.trim(),
+          zh: editTerm.zh.trim(),
+        })
+        if (ok) setEditTerm(null)
+      }
+
+      const saveHintEdit = async () => {
+        if (!editHint || !libSetId) return
+        if (!editHint.name.trim()) {
+          setNotice('模板名不能为空')
+          return
+        }
+        const tags = editHint.tagsText
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+        const ok = await globalLibraryAction({
+          action: 'save-hint',
+          id: libSetId,
+          name: editHint.name.trim(),
+          tags,
+          note: editHint.note,
+        })
+        if (ok) setEditHint(null)
+      }
+
+      const addSetTerm = async () => {
+        if (!libSetId) {
+          setNotice('先选一个套')
+          return
+        }
+        if (!libJp.trim() || !libZh.trim()) {
+          setNotice('先填日文和中文')
+          return
+        }
+        if (await globalLibraryAction({ action: 'add-term', id: libSetId, jp: libJp.trim(), zh: libZh.trim() })) {
           setLibJp('')
           setLibZh('')
         }
       }
 
-      const absorbTerms = async () => {
-        if (await libraryAction({ action: 'absorb-project' })) setNotice('已把本项目术语保存到常用术语')
+      const reloadSets = async (dir) => {
+        const result = await callApi('/library?dir=' + encodeURIComponent(dir))
+        if (!result.error) {
+          setLibrary(result.library)
+          setSelectedSets(result.selected || [])
+        }
       }
 
-      const applyHintPreset = async (name) => {
-        if (await libraryAction({ action: 'apply-hint', name })) {
+      const toggleSet = async (id) => {
+        if (!detail) return
+        const next = selectedSets.includes(id)
+          ? selectedSets.filter((item) => item !== id)
+          : [...selectedSets, id]
+        const result = await callApi('/glossary/sets', {
+          method: 'POST',
+          body: JSON.stringify({ dir: detail.dir, sets: next }),
+        })
+        if (result.error) {
+          setNotice('术语库：' + result.error)
+          return
+        }
+        setSelectedSets(next)
+        const glossary = await callApi('/glossary?dir=' + encodeURIComponent(detail.dir))
+        if (!glossary.error) setGlossaryInfo(glossary.glossary)
+      }
+
+      const applyHintPreset = async (setId, name) => {
+        if (await libraryAction({ action: 'apply-hint', id: setId, name })) {
           setNotice('已套用背景模板：' + name)
           await loadHints(detail.dir)
         }
       }
 
       const saveCurrentHint = async () => {
-        const name = hintName.trim() || (hintsInfo && hintsInfo.tags.length ? hintsInfo.tags[0] : '')
+        const name = hintName.trim()
         if (!name) {
           setNotice('先给背景模板起个名字')
           return
         }
-        if (await libraryAction({ action: 'save-hint', name, tags: hintsInfo ? hintsInfo.tags : [], note: hintsInfo ? hintsInfo.note : '' })) {
-          setNotice('已保存背景模板：' + name)
+        if (selectedSets.length === 0) {
+          setNotice('先在项目里勾选一个套，模板会存进那个套')
+          return
+        }
+        if (await libraryAction({ action: 'save-project-hint', id: selectedSets[0], name })) {
+          setNotice('已存到套：' + name)
         }
       }
 
@@ -1049,7 +1216,10 @@ window.__ModuleLoader__.load({
         const result = await callApi('/glossary?dir=' + encodeURIComponent(dir))
         if (!result.error) setGlossaryInfo(result.glossary)
         const lib = await callApi('/library?dir=' + encodeURIComponent(dir))
-        if (!lib.error) setLibrary(lib.library)
+        if (!lib.error) {
+          setLibrary(lib.library)
+          setSelectedSets(lib.selected || [])
+        }
       }
 
       const openContextDialog = async () => {
@@ -1260,6 +1430,16 @@ window.__ModuleLoader__.load({
         refresh()
       }
 
+      const currentSet = library.sets.find((set) => set.id === libSetId) || null
+      const effectiveSetIds = [
+        ...library.sets.filter((set) => set.default === true).map((set) => set.id),
+        ...selectedSets,
+      ]
+      const selectedPresets = effectiveSetIds.flatMap((id) => {
+        const set = library.sets.find((item) => item.id === id)
+        return set ? set.hints.map((hint) => ({ ...hint, setId: set.id, setTitle: set.title })) : []
+      })
+
       const components = (status && status.components) || []
       const jobs = (status && status.jobs) || []
       const visibleProjects = projects.filter((project) => showHidden || !project.hidden)
@@ -1349,6 +1529,8 @@ window.__ModuleLoader__.load({
       }
 
       const small = { ...button, padding: '2px 7px', fontSize: 11, minHeight: 26 }
+      const chipButton = { ...quietButton, padding: '0 10px', minHeight: 26, height: 26, fontSize: 12, lineHeight: 1 }
+      const iconButton = { ...chipButton, width: 26, padding: 0, justifyContent: 'center' }
     /** Between the tiny inline buttons and the main toolbar actions. */
     const medium = { ...button, padding: '4px 10px', fontSize: 12, minHeight: 30 }
 
@@ -1664,6 +1846,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { key: 'footer', style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' } },
+          h(B, { style: medium, onClick: openLibrary }, '术语库'),
           h(B, { style: medium, onClick: () => setHelpDialog(true) }, '使用说明'),
           h('span', { style: { ...code, fontSize: 11 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
         ),
@@ -2113,7 +2296,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { key: 'terms', style: { maxHeight: 160, overflow: 'auto', marginTop: 6 } },
                       glossaryInfo.terms.map((term) =>
-                        h('div', { key: term.jp, style: { ...code, padding: '2px 0' } }, term.jp + ' → ' + term.zh),
+                        h('div', { key: term.jp, style: { ...code, padding: '3px 0' } }, term.jp + ' → ' + term.zh),
                       ),
                     )
                   : h('div', { key: 'noterms', style: { ...code, opacity: 0.7 } }, '还没有术语；可以粘贴 CSV 导入'),
@@ -2129,55 +2312,49 @@ window.__ModuleLoader__.load({
                   { key: 'glossbar', style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
                   h(B, { style: button, onClick: importGlossary }, '导入粘贴的术语'),
                   h(B, { style: button, onClick: exportGlossary }, '导出 CSV'),
-                  h(B, { style: button, onClick: absorbTerms }, '把本项目术语存为常用'),
+
                 ),
-                h('div', { key: 'lib-h3', style: { ...sectionTitle, marginTop: 16 } }, '常用术语（跨项目，' + library.terms.length + ' 条）'),
-                library.terms.length > 0
+                h('div', { key: 'sets-h3', style: { ...sectionTitle, marginTop: 16 } }, '套用术语库（' + selectedSets.length + '/' + library.sets.length + '）'),
+                library.sets.length > 0
                   ? h(
                       'div',
-                      { key: 'lib-terms', style: { maxHeight: 140, overflow: 'auto', marginTop: 6 } },
-                      library.terms.map((term) =>
+                      { key: 'sets', style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
+                      library.sets.map((set) =>
                         h(
-                          'div',
-                          { key: 'lib-' + term.jp, style: { ...code, display: 'flex', justifyContent: 'space-between', gap: 6, padding: '2px 0' } },
-                          h('span', null, term.jp + ' → ' + term.zh),
-                          h(B, { style: { ...quietButton, padding: '0 6px' }, onClick: () => libraryAction({ action: 'remove-term', jp: term.jp }) }, '×'),
+                          'label',
+                          { key: set.id, style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: tokens.text } },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: set.default === true || selectedSets.includes(set.id),
+                            disabled: set.default === true,
+                            onChange: () => toggleSet(set.id),
+                          }),
+                          set.title + (set.default ? ' · 默认（所有项目自动生效）' : '') + '（' + set.terms.length + ' 条术语 · ' + set.hints.length + ' 个模板）',
                         ),
                       ),
                     )
-                  : h('div', { key: 'lib-empty', style: { ...code, opacity: 0.7 } }, '还没有常用术语；可以添加，或把本项目术语存进来'),
-                h(
-                  'div',
-                  { key: 'lib-add', style: { display: 'flex', gap: 6, marginTop: 6 } },
-                  h('input', { style: { ...input, flex: 1 }, value: libJp, placeholder: '日文', onChange: (event) => setLibJp(event.target.value) }),
-                  h('input', { style: { ...input, flex: 1 }, value: libZh, placeholder: '中文', onChange: (event) => setLibZh(event.target.value) }),
-                  h(B, { style: button, onClick: addLibraryTerm }, '添加'),
-                ),
-                h('div', { key: 'hint-h3', style: { ...sectionTitle, marginTop: 16 } }, '背景模板（' + library.hints.length + ' 个）'),
-                library.hints.length > 0
+                  : h('div', { key: 'sets-empty', style: { ...code, opacity: 0.7 } }, '还没有术语库套；点面板底部的「术语库」新建'),
+                h('div', { key: 'sets-tip', style: { ...code, opacity: 0.7, marginTop: 4 } }, '默认套自动生效；其他套按项目勾选；项目自己的术语优先'),
+                h('div', { key: 'hint-h3', style: { ...sectionTitle, marginTop: 16 } }, '背景模板（' + selectedPresets.length + ' 个）'),
+                selectedPresets.length > 0
                   ? h(
                       'div',
                       { key: 'hint-list', style: { maxHeight: 140, overflow: 'auto', marginTop: 6 } },
-                      library.hints.map((preset) =>
+                      selectedPresets.map((preset) =>
                         h(
                           'div',
-                          { key: 'hint-' + preset.name, style: { ...code, display: 'flex', justifyContent: 'space-between', gap: 6, padding: '2px 0' } },
-                          h('span', null, preset.name),
-                          h(
-                            'span',
-                            { style: { display: 'flex', gap: 4 } },
-                            h(B, { style: { ...quietButton, padding: '0 6px' }, onClick: () => applyHintPreset(preset.name) }, '套用'),
-                            h(B, { style: { ...quietButton, padding: '0 6px' }, onClick: () => libraryAction({ action: 'remove-hint', name: preset.name }) }, '×'),
-                          ),
+                          { key: preset.setId + '/' + preset.name, style: { ...code, display: 'flex', justifyContent: 'space-between', gap: 6, padding: '3px 0' } },
+                          h('span', null, preset.setTitle + ' · ' + preset.name),
+                          h(B, { style: { ...chipButton }, onClick: () => applyHintPreset(preset.setId, preset.name) }, '套用'),
                         ),
                       ),
                     )
-                  : h('div', { key: 'hint-empty', style: { ...code, opacity: 0.7 } }, '还没有背景模板；可以把当前背景保存成模板'),
+                  : h('div', { key: 'hint-empty', style: { ...code, opacity: 0.7 } }, '先在项目里勾选一个套，或去「术语库」里添加'),
                 h(
                   'div',
                   { key: 'hint-save', style: { display: 'flex', gap: 6, marginTop: 6 } },
-                  h('input', { style: { ...input, flex: 1 }, value: hintName, placeholder: '模板名称，例如「日常对话」', onChange: (event) => setHintName(event.target.value) }),
-                  h(B, { style: button, onClick: saveCurrentHint }, '保存当前背景'),
+                  h('input', { style: { ...input, flex: 1 }, value: hintName, placeholder: '模板名称，例如「采访」', onChange: (event) => setHintName(event.target.value) }),
+                  h(B, { style: button, onClick: saveCurrentHint }, '保存当前背景到第一个套'),
                 ),
               ],
               actions: [h(B, { key: 'close', style: quietButton, onClick: () => setContextDialog(false) }, '关闭')],
@@ -2260,6 +2437,146 @@ window.__ModuleLoader__.load({
               actions: [
                 h(B, { key: 'merge', style: primary, onClick: tidySubtitles }, '开始整理'),
                 h(B, { key: 'cancel', style: quietButton, onClick: () => setMergeDialog(false) }, '取消'),
+              ],
+            })
+          : null,
+
+        libraryOpen
+          ? h(Modal, {
+              title: '术语库',
+              subtitle: '默认套对所有项目生效；其他套是自定义套，在项目里按需勾选',
+              width: 'min(820px, 94vw)',
+              height: '82vh',
+              onClose: () => setLibraryOpen(false),
+              children: [
+                h(
+                  'div',
+                  { key: 'new', style: { display: 'flex', gap: 6, marginBottom: 10 } },
+                  h('input', { style: { ...input, flex: 1 }, value: newSetTitle, placeholder: '新套标题，例如人名或「默认」', onChange: (event) => setNewSetTitle(event.target.value) }),
+                  h(
+                    'label',
+                    { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
+                    h('input', { type: 'checkbox', checked: newSetDefault, onChange: (event) => setNewSetDefault(event.target.checked) }),
+                    '默认',
+                  ),
+                  h(B, { style: button, onClick: addGlobalSet }, '新建套'),
+                ),
+                h(
+                  'div',
+                  { key: 'body', style: { display: 'grid', gridTemplateColumns: '220px 1fr', gap: 12, minHeight: 0 } },
+                  h(
+                    'div',
+                    { key: 'list', style: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: '60vh', overflowY: 'auto' } },
+                    library.sets.length > 0
+                      ? library.sets.map((set) =>
+                          h(
+                            B,
+                            {
+                              key: set.id,
+                              style: { ...(libSetId === set.id ? primary : quietButton), justifyContent: 'flex-start', padding: '4px 8px', height: 'auto', fontSize: 12 },
+                              onClick: () => {
+                                setLibSetId(set.id)
+                                setSetTitleDraft(set.title)
+                                setEditTerm(null)
+                                setEditHint(null)
+                              },
+                            },
+                            set.title + (set.default ? ' · 默认' : '') + '（' + set.terms.length + '）',
+                          ),
+                        )
+                      : h('div', { key: 'empty', style: { ...code, opacity: 0.7 } }, '还没有套'),
+                  ),
+                  libSetId
+                    ? h(
+                        'div',
+                        { key: 'edit', style: { display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0 } },
+                        h(
+                          'div',
+                          { key: 'title', style: { display: 'flex', gap: 6 } },
+                          h('input', { style: { ...input, flex: 1 }, value: setTitleDraft, onChange: (event) => setSetTitleDraft(event.target.value) }),
+                          h(B, { style: button, onClick: renameGlobalSet }, '保存名称'),
+                          h(B, { style: dangerButton, onClick: deleteGlobalSet }, '删除套'),
+                        ),
+                        h(
+                          'label',
+                          { key: 'default', style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
+                          h('input', { type: 'checkbox', checked: currentSet ? currentSet.default === true : false, onChange: toggleDefault }),
+                          '设为默认套：所有项目自动生效（只能有一个）',
+                        ),
+                        h('div', { key: 'terms-title', style: { ...sectionTitle, marginTop: 8 } }, '术语'),
+                        h(
+                          'div',
+                          { key: 'terms', style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '28vh', overflowY: 'auto' } },
+                          currentSet && currentSet.terms.length > 0
+                            ? currentSet.terms.map((term) =>
+                                editTerm && editTerm.fromJp === term.jp
+                                  ? h(
+                                      'div',
+                                      { key: term.jp, style: { display: 'flex', gap: 4, alignItems: 'center', padding: '3px 0' } },
+                                      h('input', { style: { ...input, flex: 1 }, value: editTerm.jp, onChange: (event) => setEditTerm({ ...editTerm, jp: event.target.value }) }),
+                                      h('input', { style: { ...input, flex: 1 }, value: editTerm.zh, onChange: (event) => setEditTerm({ ...editTerm, zh: event.target.value }) }),
+                                      h(B, { style: button, onClick: saveTermEdit }, '保存'),
+                                      h(B, { style: { ...chipButton }, onClick: () => setEditTerm(null) }, '取消'),
+                                    )
+                                  : h(
+                                      'div',
+                                      { key: term.jp, style: { ...code, display: 'flex', justifyContent: 'space-between', gap: 6, padding: '3px 0' } },
+                                      h('span', null, term.jp + ' → ' + term.zh),
+                                      h(
+                                        'span',
+                                        { style: { display: 'flex', gap: 4 } },
+                                        h(B, { style: { ...chipButton }, onClick: () => setEditTerm({ fromJp: term.jp, jp: term.jp, zh: term.zh }) }, '编辑'),
+                                        h(B, { style: { ...iconButton }, onClick: () => globalLibraryAction({ action: 'remove-term', id: libSetId, jp: term.jp }) }, '×'),
+                                      ),
+                                    ),
+                              )
+                            : h('div', { key: 'no-terms', style: { ...code, opacity: 0.7 } }, '这套还没有术语'),
+                        ),
+                        h(
+                          'div',
+                          { key: 'add', style: { display: 'flex', gap: 6 } },
+                          h('input', { style: { ...input, flex: 1 }, value: libJp, placeholder: '日文', onChange: (event) => setLibJp(event.target.value) }),
+                          h('input', { style: { ...input, flex: 1 }, value: libZh, placeholder: '中文', onChange: (event) => setLibZh(event.target.value) }),
+                          h(B, { style: button, onClick: addSetTerm }, '添加'),
+                        ),
+                        h('div', { key: 'hints-title', style: { ...sectionTitle, marginTop: 12 } }, '背景模板'),
+                        h(
+                          'div',
+                          { key: 'hints', style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '30vh', overflowY: 'auto' } },
+                          currentSet && currentSet.hints.length > 0
+                            ? currentSet.hints.map((preset) =>
+                                editHint && editHint.fromName === preset.name
+                                  ? h(
+                                      'div',
+                                      { key: preset.name, style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', borderTop: '1px solid ' + tokens.border } },
+                                      h('input', { style: input, value: editHint.name, placeholder: '模板名称', onChange: (event) => setEditHint({ ...editHint, name: event.target.value }) }),
+                                      h('input', { style: input, value: editHint.tagsText, placeholder: '标签，逗号分隔', onChange: (event) => setEditHint({ ...editHint, tagsText: event.target.value }) }),
+                                      h('textarea', { style: { ...input, height: 60, fontSize: 11 }, value: editHint.note, placeholder: '背景说明', onChange: (event) => setEditHint({ ...editHint, note: event.target.value }) }),
+                                      h(
+                                        'div',
+                                        { style: { display: 'flex', gap: 4 } },
+                                        h(B, { style: button, onClick: saveHintEdit }, '保存'),
+                                        h(B, { style: { ...chipButton }, onClick: () => setEditHint(null) }, '取消'),
+                                      ),
+                                    )
+                                  : h(
+                                      'div',
+                                      { key: preset.name, style: { ...code, display: 'flex', justifyContent: 'space-between', gap: 6, padding: '3px 0' } },
+                                      h('span', null, preset.name),
+                                      h(
+                                        'span',
+                                        { style: { display: 'flex', gap: 4 } },
+                                        h(B, { style: { ...chipButton }, onClick: () => setEditHint({ fromName: preset.name, name: preset.name, tagsText: (preset.tags || []).join(','), note: preset.note || '' }) }, '编辑'),
+                                        h(B, { style: { ...iconButton }, onClick: () => globalLibraryAction({ action: 'remove-hint', id: libSetId, name: preset.name }) }, '×'),
+                                      ),
+                                    ),
+                              )
+                            : h('div', { key: 'no-hints', style: { ...code, opacity: 0.7 } }, '还没有模板；在项目里「保存当前背景」时会写进选中的套'),
+                        ),
+                        h('div', { key: 'tip', style: { ...code, opacity: 0.7 } }, '模板的标签和说明也可以在这里直接改。'),
+                      )
+                    : h('div', { key: 'pick', style: { ...code, opacity: 0.7 } }, '左边选一个套，或新建一个'),
+                ),
               ],
             })
           : null,
