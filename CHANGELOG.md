@@ -6,6 +6,21 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-05
+
+### Fixed
+
+- Translation no longer dies on a model that wraps its answer in prose or a numbered list:
+  the reply is salvaged down to the rows before validation, and a reply with no rows reports
+  the model plus the first 200 characters instead of a bare "no cue lines were returned".
+- The project dialog shows that failure inline under the translation buttons; the panel notice
+  sits behind the modal, which made a failed batch look like a click that did nothing.
+
+### Decisions
+
+- Salvage before validation, not instead of it: coverage, ordering and glossary checks still
+  reject a reply that is merely close.
+
 ## [0.3.2] - 2026-12-05
 
 ### Fixed
@@ -174,7 +189,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.3
 [0.3.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.0

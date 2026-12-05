@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-05b'
+    const BUILD = 'ui-2026-12-05c'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -448,6 +448,7 @@ window.__ModuleLoader__.load({
       const [translateBusy, setTranslateBusy] = useState(false)
       const [translateJobId, setTranslateJobId] = useState('')
       const [translateNotice, setTranslateNotice] = useState('')
+      const [translateError, setTranslateError] = useState('')
       const [hints, setHints] = useState({ tags: [], note: '' })
       const [tagDraft, setTagDraft] = useState('')
       const [contextDialog, setContextDialog] = useState(false)
@@ -829,6 +830,7 @@ window.__ModuleLoader__.load({
         if (!detail) return
         setTranslateBusy(true)
         setTranslateNotice('翻译中…')
+        setTranslateError('')
         try {
           const payload = { dir: detail.dir, mode: proofread ? 'proofread' : 'translate' }
           if (all) payload.all = true
@@ -840,6 +842,7 @@ window.__ModuleLoader__.load({
           const result = await callApi('/review/translate', { method: 'POST', body: JSON.stringify(payload) })
           if (result.error) {
             setNotice('翻译失败：' + result.error)
+            setTranslateError(result.error)
             return
           }
           if (result.jobId) {
@@ -860,6 +863,7 @@ window.__ModuleLoader__.load({
               }
               if (job.status === 'failed') {
                 setNotice('翻译失败：' + (job.error || '未知错误'))
+                setTranslateError(job.error || '未知错误')
                 break
               }
               if (job.status === 'cancelled') {
@@ -877,6 +881,7 @@ window.__ModuleLoader__.load({
           setNotice('已翻译批次 ' + result.batch + '（' + result.route + '），写入 ' + result.cues + ' 条' + (result.jpChanged ? '，校正日文 ' + result.jpChanged + ' 条' : ''))
           setFeedbackDraft({})
           setBatchNote('')
+          setTranslateError('')
           await openProject(detail)
         } finally {
           setTranslateBusy(false)
@@ -1021,6 +1026,7 @@ window.__ModuleLoader__.load({
         setReview(null)
         setFeedbackDraft({})
         setBatchNote('')
+        setTranslateError('')
         loadRoute()
         loadHints(next.dir)
         loadReview(next.dir)
@@ -1611,6 +1617,13 @@ window.__ModuleLoader__.load({
                           '同时校正日文识别',
                         ),
                       ),
+                      translateError
+                        ? h(
+                            'div',
+                            { style: { marginTop: 8, padding: 8, borderRadius: 6, border: '1px solid ' + tokens.danger, color: tokens.danger, fontSize: 11, lineHeight: 1.6, userSelect: 'text' } },
+                            '翻译失败：' + translateError,
+                          )
+                        : null,
                       reviewBatch && reviewBatch.cues && reviewBatch.cues.length > 0
                         ? h(
                             'div',
