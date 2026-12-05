@@ -6,6 +6,32 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-06
+
+### Added
+
+- Named glossary sets. One default set applies to every project; custom sets are
+  selected per project, and each set carries terms, background presets and ASR
+  corrections. Terms and presets can be edited in place.
+
+### Changed
+
+- Corrections run before the model sees a batch, so a misheard name reaches the
+  Chinese line in its corrected form.
+- Short interjections stay on their own line instead of being merged into the
+  next sentence.
+- The panel stops polling while it is hidden and skips unchanged status updates.
+
+### Fixed
+
+- A short line that spans a long silent stretch is trimmed, so one word no longer
+  stays on screen for half a minute.
+
+### Decisions
+
+- The unit tests were removed: their fixtures referenced a specific project, and
+  the repository should not carry project vocabulary.
+
 ## [0.4.2] - 2026-12-06
 
 ### Fixed
@@ -242,7 +268,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.2
 [0.4.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.1
 [0.4.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.0
