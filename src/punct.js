@@ -11,7 +11,7 @@ export function endsWithQuestion(text) {
   return QUESTION_MARK.test(String(text || '').trim())
 }
 
-/** Japanese questions end in か, の, かな and friends, or a literal ? */
+/** Japanese questions end in particles such as ka, no or kana, or a literal ? */
 export function isQuestionJp(text) {
   const value = String(text || '').trim()
   if (!value) return false
