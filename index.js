@@ -1,12 +1,14 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { Runtime } from './src/runtime.js'
 import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob, startJob } from './src/jobs.js'
 import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
-import { buildRows, cueStats, loadCues, validateCues, writeSrt } from './src/cues.js'
+import { translateBatch, translateRemaining } from './src/llm.js'
+import { resplitAll } from './src/resplit.js'
+import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
 import {
   applyBatch,
   formatApply,
@@ -197,11 +199,12 @@ export function apply(ctx, config = {}) {
       'Batch workflow for bilingual cues. "translate" translates a batch (or every remaining batch as a background job) through the DSH model service, using glossary.json and the saved feedback notes; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
     parameters: {
       project: { type: 'string', required: true, description: 'Absolute path of the project directory (contains asr.json and cues.json).' },
-      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report", "translate", "feedback".' },
+      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report", "translate", "feedback", "merge", "split", "resplit".' },
       batch: { type: 'string', description: 'Batch id such as "61-120". Required for apply; optional for next to re-open a specific batch.' },
       lines: { type: 'string', description: 'For apply: the returned lines, one per cue, formatted "from-to|jp|zh".' },
       glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
       allowEmpty: { type: 'boolean', description: 'Accept empty Chinese text, for music or sound effects.' },
+      concurrency: { type: 'number', description: 'For translate all: how many batches to run at once (default 1, sequential).' },
       all: { type: 'boolean', description: 'For translate: translate every remaining batch as a background job.' },
       note: { type: 'string', description: 'For feedback: the note to attach to a batch or one cue.' },
       range: { type: 'string', description: 'For feedback: a cue range such as "12-12"; omit for a batch-wide note.' },
@@ -230,12 +233,60 @@ export function apply(ctx, config = {}) {
         if (!args.lines) throw new Error('apply needs the returned lines')
         return formatApply(applyBatch(project, options))
       }
+      if (args.action === 'merge') {
+        const asrPath = join(project, 'asr.json')
+        const cuesPath = join(project, 'cues.json')
+        if (!existsSync(cuesPath)) throw new Error('还没有字幕内容，请先翻译')
+        const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
+        const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
+        const result = mergeShortCues(cues, asr.fragments)
+        const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+        if (!check.ok) throw new Error('合并后字幕不连续：' + check.errors.slice(0, 3).join('；'))
+        copyFileSync(cuesPath, cuesPath + '.bak')
+        writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        return `merged ${result.merged} pair(s): ${cues.length} cues -> ${result.cues.length} cues`
+      }
+      if (args.action === 'split') {
+        const asrPath = join(project, 'asr.json')
+        const cuesPath = join(project, 'cues.json')
+        if (!existsSync(cuesPath)) throw new Error('还没有字幕内容，请先翻译')
+        const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
+        const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
+        const result = splitLongCues(cues, asr.fragments)
+        const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+        if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
+        copyFileSync(cuesPath, cuesPath + '.bak')
+        writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        return `split ${result.split} long cue(s): ${cues.length} cues -> ${result.cues.length} cues`
+      }
+      if (args.action === 'resplit') {
+        const asrPath = join(project, 'asr.json')
+        const cuesPath = join(project, 'cues.json')
+        if (!existsSync(cuesPath)) throw new Error('还没有字幕内容，请先翻译')
+        const job = startJob('resplit', `智能拆分 ${args.project}`, async (current) => {
+          const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
+          const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
+          const result = await resplitAll(modelContext(), cues, asr.fragments, {
+            provider: args.provider,
+            model: args.model,
+            signal: current.signal,
+            onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
+          })
+          const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+          if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
+          copyFileSync(cuesPath, cuesPath + '.bak')
+          writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+          return { split: result.split, failed: result.failed, cues: result.cues.length }
+        }, { projectDir: project })
+        return `resplit job started: ${job.id}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
+      }
       if (args.action === 'translate') {
         const routeOptions = { provider: args.provider, model: args.model }
         if (args.all) {
           const before = reviewStatus(project)
           const job = startJob('translate', `翻译 ${args.project}`, async (current) => {
             const result = await translateRemaining(modelContext(), project, {
+          concurrency: Number(args.concurrency) || 1,
               ...routeOptions,
               mode: args.proofread ? 'proofread' : 'translate',
               signal: current.signal,

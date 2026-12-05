@@ -10,6 +10,7 @@ over silence, which is exactly what a 19-minute talk recording is full of.
 """
 import argparse
 import json
+import re
 import sys
 import wave
 
@@ -30,7 +31,7 @@ def read_wav(path):
     return audio, rate
 
 
-def speech_regions(audio, rate=16000, frame_ms=20, min_speech=0.22, min_gap=0.25, pad=0.10):
+def speech_regions(audio, rate=16000, frame_ms=20, min_speech=0.18, min_gap=0.45, pad=0.10):
     """Return [(start_s, end_s)] speech regions using frame energy."""
     frame = int(rate * frame_ms / 1000)
     count = len(audio) // frame
@@ -75,6 +76,7 @@ def speech_regions(audio, rate=16000, frame_ms=20, min_speech=0.22, min_gap=0.25
         start_s = max(0.0, begin * frame / rate - pad)
         end_s = min(len(audio) / rate, end * frame / rate + pad)
         result.append((start_s, end_s))
+
     return result
 
 
@@ -123,6 +125,10 @@ def build_pipeline(model_id, device, dtype):
     )
 
 
+LEAD_IN = 2.0
+LEAD_OUT = 0.4
+
+
 def transcribe_torch(args, audio, rate):
     import torch
 
@@ -149,7 +155,12 @@ def transcribe_torch(args, audio, rate):
 
     fragments = []
     for index, (begin, end) in enumerate(pieces):
-        clip = audio[int(begin * rate): int(end * rate)]
+        # Whisper loops when a clip starts in the middle of a sentence; give it a
+        # little of the preceding audio, then drop whatever it re-transcribes from
+        # that lead-in so nothing is duplicated.
+        clip_start = max(0.0, begin - LEAD_IN)
+        clip_end = min(len(audio) / rate, end + LEAD_OUT)
+        clip = audio[int(clip_start * rate): int(clip_end * rate)]
         if len(clip) < rate * 0.2:
             continue
         try:
@@ -162,11 +173,81 @@ def transcribe_torch(args, audio, rate):
         except Exception as exc:
             emit(type="info", msg="region %.1f-%.1fs failed: %s" % (begin, end, str(exc)[:120]))
             continue
-        text = " ".join((result.get("text") or "").split())
-        if text:
-            fragments.append({"start": round(begin, 3), "end": round(end, 3), "text": text})
+        # Whisper returns sentence-level chunks with timestamps relative to the
+        # clip; emitting one fragment per chunk gives real times instead of
+        # spreading the VAD region's span over the text.
+        chunks = result.get("chunks") or []
+        added = 0
+        span = clip_end - clip_start
+        for chunk in chunks:
+            stamp = chunk.get("timestamp") or (None, None)
+            chunk_start, chunk_end = stamp
+            chunk_text = " ".join((chunk.get("text") or "").split())
+            if not chunk_text:
+                continue
+            start_s = clip_start + (0.0 if chunk_start is None else max(0.0, float(chunk_start)))
+            end_s = clip_start + (span if chunk_end is None else min(span, float(chunk_end)))
+            # Content that lies entirely in the lead-in was already transcribed by
+            # the previous region; skip it, and clamp a straddling chunk to begin.
+            if end_s <= begin + 0.05:
+                continue
+            if start_s < begin:
+                start_s = begin
+            if end_s <= start_s:
+                end_s = min(end, start_s + 0.3)
+            # Regions can overlap slightly (VAD padding plus the lead-in), so a chunk
+            # may repeat text that already exists nearby. Drop it against any of the
+            # last few fragments whose time range overlaps.
+            folded = False
+            if fragments:
+                for prior in reversed(fragments[-6:]):
+                    if start_s > prior["end"] + 0.3:
+                        continue
+                    previous = re.sub(r"[\s、。？！…,.!?]", "", prior["text"])
+                    current = re.sub(r"[\s、。？！…,.!?]", "", chunk_text)
+                    if previous and current == previous:
+                        prior["end"] = max(prior["end"], round(end_s, 3))
+                        folded = True
+                        break
+                    if previous and current.startswith(previous):
+                        chunk_text = chunk_text.strip()
+                        chunk_text = re.sub(r"^[、。？！…,.!?\s]+", "", chunk_text[len(prior["text"]):]).strip()
+                        if not chunk_text:
+                            prior["end"] = max(prior["end"], round(end_s, 3))
+                            folded = True
+                        break
+            if folded:
+                continue
+            fragments.append({
+                "start": round(start_s, 3),
+                "end": round(end_s, 3),
+                "text": chunk_text,
+            })
+            added += 1
+        if added == 0:
+            text = " ".join((result.get("text") or "").split())
+            if text:
+                fragments.append({"start": round(begin, 3), "end": round(end, 3), "text": text})
         if index % 5 == 0 or index == total - 1:
             emit(type="progress", pct=12 + 80 * (index + 1) / total, msg="region %d/%d" % (index + 1, total))
+
+    # Regions can overlap by a fraction of a second, so the same line can be
+    # appended twice. Clean the list as a whole: fold a fragment into a nearby
+    # one with identical text when their time ranges overlap.
+    cleaned = []
+    for frag in fragments:
+        duplicate = None
+        for prior in reversed(cleaned[-8:]):
+            if frag["start"] >= prior["end"] + 0.2:
+                break
+            if frag["text"].strip() == prior["text"].strip():
+                duplicate = prior
+                break
+        if duplicate is not None:
+            duplicate["end"] = max(duplicate["end"], frag["end"])
+            continue
+        cleaned.append(frag)
+    fragments = cleaned
 
     emit(type="info", msg="fragments=%d" % len(fragments))
     return fragments, ("cuda" if device == 0 else "cpu"), "vad"

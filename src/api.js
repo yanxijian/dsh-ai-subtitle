@@ -4,16 +4,18 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 import { homedir } from 'node:os'
 import { cancelJob, getJob, listJobs, describeJob, removeFinishedJobs, removeJob, startJob } from './jobs.js'
 import { DEFAULT_MODEL } from './installer.js'
-import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, toSrt, validateCues } from './cues.js'
+import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, mergeShortCues, splitLongCues, toSrt, validateCues } from './cues.js'
 import { forgetProject, loadRegistry, patchProject } from './registry.js'
 import { defaultProjectsDir } from './paths.js'
 import { rejectRequest } from './admission.js'
+import { makeRoom } from './export-name.js'
 import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
 import { buildPrompt, resolveRoute, saveRoute, translateBatch, translateRemaining } from './llm.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
 import { loadHints, saveHints } from './hints.js'
+import { absorbProjectTerms, loadLibrary, removeHintPreset, removeTerm, saveHintPreset, upsertTerm } from './library.js'
 
 import { fetchGlossaryText, fromCsv, glossaryPath, loadGlossary, mergeGlossary, saveGlossary, toCsv } from './glossary.js'
 
@@ -350,7 +352,12 @@ function projectDetail(dir, limit = 300) {
     rows,
     cueList,
     review: reviewProgress(asr.fragments, cues),
-    errors: check.ok ? [] : describeCoverageErrors(check.errors),
+    // A project that is still being translated ends early by design; only a gap
+    // inside what has been written is a real problem worth flagging here.
+    errors: (() => {
+      const problems = check.errors.filter((line) => !/^coverage ends at/.test(String(line)))
+      return problems.length > 0 ? describeCoverageErrors(problems) : []
+    })(),
   }
 }
 
@@ -651,6 +658,61 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         return send(response, { path: glossaryPath(resolve(dir)), glossary })
       }
 
+      if (method === 'GET' && path === '/quality') {
+        const url = new URL(request.url, 'http://local')
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        const project = resolve(dir)
+        const asr = readJsonFile(join(project, 'asr.json'))
+        const cues = readJsonFile(join(project, 'cues.json'))
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果' }, 400)
+        return send(response, scanQuality(Array.isArray(cues) ? cues : [], asr.fragments))
+      }
+
+      if (method === 'GET' && path === '/library') {
+        const url = new URL(request.url, 'http://local')
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        return send(response, { library: loadLibrary(resolve(dir)) })
+      }
+
+      if (method === 'POST' && path === '/library') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        try {
+          if (payload.action === 'add-term') {
+            return send(response, { library: upsertTerm(dir, payload) })
+          }
+          if (payload.action === 'remove-term') {
+            return send(response, { library: removeTerm(dir, payload.jp) })
+          }
+          if (payload.action === 'absorb-project') {
+            const file = glossaryPath(dir)
+            const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { terms: [] }
+            return send(response, { library: absorbProjectTerms(dir, Array.isArray(raw.terms) ? raw.terms : []) })
+          }
+          if (payload.action === 'save-hint') {
+            return send(response, { library: saveHintPreset(dir, payload) })
+          }
+          if (payload.action === 'remove-hint') {
+            return send(response, { library: removeHintPreset(dir, payload.name) })
+          }
+          if (payload.action === 'apply-hint') {
+            const preset = loadLibrary(dir).hints.find((item) => item.name === payload.name)
+            if (!preset) return send(response, { error: '模板不存在' }, 400)
+            saveHints(dir, { tags: preset.tags || [], note: preset.note || '' })
+            return send(response, { ok: true })
+          }
+          return send(response, { error: 'unknown action' }, 400)
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
       if (method === 'POST' && path === '/glossary/import') {
         const payload = await readBody(request)
         if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
@@ -714,6 +776,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             const job = startJob('translate', `翻译 ${basename(dir)}`, async (current) => {
               const progress = { done: 0 }
               const result = await translateRemaining(llm(), dir, {
+            concurrency: Number(payload.concurrency) || 1,
               mode: payload.mode === 'proofread' ? 'proofread' : 'translate',
                 ...routeOptions,
                 signal: current.signal,
@@ -766,6 +829,15 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)
         }
+      }
+
+      if (method === 'POST' && path === '/project/audio') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const freed = removeProjectAudio(resolve(payload.dir))
+        if (freed === null) return send(response, { error: '这个项目没有音频文件' }, 400)
+        return send(response, { ok: true, freed })
       }
 
       if (method === 'POST' && path === '/pin') {
@@ -829,6 +901,69 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         return send(response, { ok: true, count: clean.length })
       }
 
+      if (method === 'POST' && path === '/review/merge') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const asr = readJsonFile(join(dir, 'asr.json'))
+        const cues = readJsonFile(join(dir, 'cues.json'))
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
+        if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
+        const result = mergeShortCues(cues, asr.fragments, payload)
+        const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+        if (!check.ok) {
+          return send(response, { error: '合并后字幕不连续', details: describeCoverageErrors(check.errors) }, 400)
+        }
+        copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
+        writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        return send(response, { ok: true, before: cues.length, after: result.cues.length, merged: result.merged })
+      }
+
+      if (method === 'POST' && path === '/review/split') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const asr = readJsonFile(join(dir, 'asr.json'))
+        const cues = readJsonFile(join(dir, 'cues.json'))
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
+        if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
+        const result = splitLongCues(cues, asr.fragments, payload)
+        const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+        if (!check.ok) {
+          return send(response, { error: '拆分后字幕不连续', details: describeCoverageErrors(check.errors) }, 400)
+        }
+        copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
+        writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        return send(response, { ok: true, before: cues.length, after: result.cues.length, split: result.split })
+      }
+
+      if (method === 'POST' && path === '/review/resplit') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const asr = readJsonFile(join(dir, 'asr.json'))
+        const cues = readJsonFile(join(dir, 'cues.json'))
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
+        if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
+        const job = startJob('resplit', `智能拆分 ${basename(dir)}`, async (current) => {
+          const result = await resplitAll(llm(), cues, asr.fragments, {
+            provider: payload.provider,
+            model: payload.model,
+            signal: current.signal,
+            onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
+          })
+          const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
+          if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
+          copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
+          writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+          return { split: result.split, failed: result.failed, cues: result.cues.length }
+        }, { projectDir: dir })
+        return send(response, { jobId: job.id })
+      }
+
       if (method === 'POST' && path === '/review/apply') {
         if (!body.dir || !body.batch || typeof body.lines !== 'string') {
           return send(response, { error: 'dir, batch and lines are required' }, 400)
@@ -853,9 +988,18 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!check.ok) return send(response, { error: '字幕内容不完整', details: describeCoverageErrors(check.errors) }, 400)
         const rows = buildRows(asr.fragments, cues, { minDuration: 1.2, maxDuration: 9 })
         const meta = readJsonFile(join(dir, 'meta.json')) || {}
-        const out = join(dir, srtFileName(meta, dir))
+    let out = join(dir, srtFileName(meta, dir))
+    let backup = null
+    if (body.location === 'video') {
+      const media = typeof meta.media === 'string' ? meta.media : ''
+      if (!media) return send(response, { error: '这个项目没有记录视频路径' }, 400)
+      const videoDir = dirname(media)
+      if (!existsSync(videoDir)) return send(response, { error: '视频所在目录不存在：' + videoDir }, 400)
+      out = join(videoDir, basename(media, extname(media)) + '.srt')
+      backup = makeRoom(out)
+    }
         writeFileSync(out, '\uFEFF' + toSrt(rows), 'utf8')
-        return send(response, { ok: true, out, stats: cueStats(rows) })
+    return send(response, { ok: true, out, backup, stats: cueStats(rows) })
       }
 
       if (method === 'POST' && path === '/runtime/probe') {

@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:f3562069ca01 -->
+<!-- translated-from: README.md sha256:24b126ef81da -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -45,6 +45,11 @@ video/audio ──ffmpeg──▶ 16 kHz wav ──energy VAD + Whisper──▶
 - **Recent files**: the media picker expands into recent files and folders.
 - **Line deletion**: deleting a cue marks it as skipped, so coverage and export stay valid.
 - **File browser**: in-app picker with quick locations that remembers the last directory.
+- **Cross-project glossary**: names, terms and background presets live in a shared library and merge into every project; project entries win.
+- **Quality report**: lists empty, too short or too long lines, kana inside Chinese, odd length ratios and near-simultaneous duplicates.
+- **Tidy and smart split**: "Tidy" merges short lines and splits long ones; "Smart split" asks the model to re-segment by meaning and speaker turns.
+- **Export next to the video**: same name as the video; an existing subtitle is renamed to `(1)`, `(2)` first.
+- **Save disk space**: delete the project's `audio.wav` after transcription; transcript and subtitles stay.
 
 Not implemented yet: ASS export with styling.
 

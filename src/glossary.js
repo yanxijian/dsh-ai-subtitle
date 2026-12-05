@@ -1,4 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
+import { loadLibrary } from './library.js'
 import { join } from 'node:path'
 
 /**
@@ -20,7 +22,7 @@ export function glossaryPath(projectDir) {
 
 const isText = (value) => typeof value === 'string' && value.trim().length > 0
 
-export function loadGlossary(path) {
+function readGlossary(path) {
   const empty = { path, exists: false, strict: false, terms: [], corrections: [], errors: [] }
   if (!path || !existsSync(path)) return empty
   let data
@@ -58,6 +60,24 @@ export function loadGlossary(path) {
     corrections,
     errors,
   }
+}
+
+/**
+ * Load a project glossary and merge the shared library terms into it. A term in
+ * the project wins over the same spelling in the library.
+ * @param path - path to glossary.json (a bare path is read without merging).
+ */
+export function loadGlossary(path) {
+  const glossary = readGlossary(path)
+  if (path && basename(path) === 'glossary.json' && Array.isArray(glossary.terms)) {
+    const library = loadLibrary(dirname(path))
+    if (library.terms.length > 0) {
+      const known = new Set(glossary.terms.map((term) => term.jp))
+      const extra = library.terms.filter((term) => !known.has(term.jp))
+      if (extra.length > 0) glossary.terms = [...glossary.terms, ...extra]
+    }
+  }
+  return glossary
 }
 
 /** Literal replacements, longest source first so a short rule cannot eat a long one. */

@@ -3,17 +3,32 @@ import { join } from 'node:path'
 import { feedbackForBatch } from './feedback.js'
 import { loadHints } from './hints.js'
 import { glossaryPath, loadGlossary, termsInText } from './glossary.js'
-import { applyBatch, loadProject, nextBatch, planBatches, renderBatch, salvageLines } from './review.js'
+import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, salvageLines } from './review.js'
 
 const SYSTEM_PROMPT = [
-  '你是专业的日语视频字幕翻译，把日文逐条翻译成简体中文。',
-  '输入每行格式为 "from-to|日文"，输出必须保持完全相同的行数和 from-to 编号，格式为 "from-to|日文|中文"。',
-  '规则：',
-  '1. 只输出这些行，不要编号说明、不要解释、不要 Markdown 代码块。',
-  '2. 中文简洁口语化，一条字幕通常不超过 30 个汉字。',
-  '3. 标记为 <skip> 的行原样输出 "from-to|<skip>"。',
-  '4. 术语表给出的译法必须优先使用。',
-  '5. 用户的意见优先于你自己的判断，按意见修改对应条目。',
+'你是专业的日语视频字幕译者，为中文观众制作可直接使用的字幕。',
+'输入每行 "from-to|日文"，已有中文时为 "from-to|日文|中文"；输出 "from-to|校正后的日文|中文"。',
+'规则：',
+'1. 只输出这些行，不要解释、不要编号、不要 Markdown 代码块。',
+'2. 保持与输入完全相同的行数和 from-to 编号，不要合并、拆分或越出本批。',
+'3. 中文口语化，不逐字直译；同一句在相邻行重复时，各行的译文可以写成同一个短句，不要越写越长。',
+'4. 标点用「，。？！——…」；每条字幕结尾不加句号，但句中该有的标点必须保留。',
+'5. 明显不是台词的内容（纯音乐、效果音、听不清的背景人声、无意义拟声）输出 from-to|<skip>；有实际语义的对话、语气回应和笑声必须保留。',
+'6. 朗读信件、引用他人发言、复述聊天内容、歌词等引用内容，用中文引号 “ ” 包裹；说话人自己的话不加引号；引号内再用单引号 ‘ ’。',
+'7. 人名、作品名、术语按术语表统一。',
+'8. 校对日文：只修正明显的同音字、漏字、重复和断句，并补上缺失的句读（、。？！）；不改动措辞，不确定就保留原文。',
+'9. 用户的意见优先于你自己的判断。',
+'10. 译文要像中文母语者写的字幕：口语、顺、短。不要逐词对应，可以调整语序、合并重复、省略主语。',
+'11. 避免书面词：十分→很、因此→所以、然而→不过、大约→大概、立刻→马上、以及→和。',
+'12. 语气词只在中文里说得自然时才加（ね→嘛/吧/啊），不要每句都添。',
+'14. 人名、作品名一律使用术语表的中文写法；原文假名与术语表对不上时，按发音和上下文判断为同一人。',
+'13. 示例（照着这个语感写）：',
+'   日：今日はいい天気ですね / そうですね、散歩でも行きましょうか',
+'   中：今天天气真好啊 / 是啊，要不要去散散步',
+'   日：この店のラーメン、すごくおいしいですよ / へえ、知らなかった',
+'   中：这家的拉面特别好吃哦 / 诶，我还不知道呢',
+'   日：初めて来たの？ / うん、友達に聞いて',
+'   中：第一次来吗？ / 嗯，听朋友说的',
 ].join('\n')
 
 export function routeFile(projectDir) {
@@ -67,8 +82,51 @@ export async function resolveRoute(ctx, options = {}) {
   return { provider, model }
 }
 
-/** One non-streaming-for-consumers call: collect the text of a single prompt. */
-export async function completeText(ctx, route, request = {}) {
+/**
+ * Pick a reasoning effort the model advertises, or undefined when it offers none.
+ * @param ctx - the injected model context.
+ * @param route - provider and model to ask about.
+ */
+async function pickEffort(ctx, route) {
+  try {
+    const info = await ctx.llm.resolveModelInfo(route.provider, route.model)
+    const efforts = info && info.reasoning && info.reasoning.efforts
+    return Array.isArray(efforts) && efforts.length > 0 ? efforts[0].id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const TRANSIENT_CODES = new Set([
+  'RATE_LIMIT', 'TIMEOUT', 'NETWORK', 'SERVER', 'UNAVAILABLE', 'OVERLOADED', 'INTERNAL', 'CONNECTION',
+])
+
+/**
+ * Whether a failed call is worth retrying: rate limits, timeouts, transport
+ * breaks and 5xx. Authentication, invalid requests and content refusals are not.
+ * @param error - error thrown by the stream or the terminal finish chunk.
+ */
+export function isTransientError(error) {
+  const code = String((error && error.code) || '').toUpperCase()
+  const message = String((error && error.message) || error || '')
+  if (TRANSIENT_CODES.has(code)) return true
+  return /\b(429|500|502|503|504)\b|timeout|timed out|超时|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|fetch failed|network/i.test(message)
+}
+
+/**
+ * Whether the provider refused the content rather than failing. These are final:
+ * retrying the same text cannot change the provider's decision.
+ * @param error - error thrown by the stream or the terminal finish chunk.
+ */
+export function isContentRefusal(error) {
+  const code = String((error && error.code) || '').toUpperCase()
+  const message = String((error && (error.providerMessage || error.message)) || error || '')
+  if (code === 'SENSITIVE' || code === 'CONTENT_POLICY' || code === 'MODERATION') return true
+  return /sensitive|moderation|content.?policy|safety|refus|违规|敏感/i.test(message)
+}
+
+/** One attempt: stream the call, then expose the terminal failure with its code. */
+async function completeOnce(ctx, route, request, reasoningEffort) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('模型调用超时')), request.timeoutMs || 180000)
   const signal = request.signal
@@ -80,6 +138,7 @@ export async function completeText(ctx, route, request = {}) {
     const stream = ctx.llm.stream({
       provider: route.provider,
       model: route.model,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       system: SYSTEM_PROMPT,
       messages: [{ role: 'user', content: [{ type: 'text', text: request.prompt }] }],
       temperature: 0.2,
@@ -94,10 +153,39 @@ export async function completeText(ctx, route, request = {}) {
     clearTimeout(timer)
   }
   if (finish && finish.kind === 'error') {
-    throw new Error('模型返回错误：' + (finish.failure && finish.failure.message ? finish.failure.message : 'unknown'))
+    const failure = finish.failure || {}
+    const error = new Error('模型返回错误：' + (failure.message || 'unknown'))
+    error.code = failure.code || ''
+    error.providerMessage = failure.message || ''
+    throw error
   }
   if (finish && finish.kind === 'aborted') throw new Error('模型调用已取消')
   return text.trim()
+}
+
+/**
+ * One call for consumers: collects the text, retries transient failures twice,
+ * and never retries a content refusal.
+ */
+export async function completeText(ctx, route, request = {}) {
+  const reasoningEffort = await pickEffort(ctx, route)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await completeOnce(ctx, route, request, reasoningEffort)
+    } catch (error) {
+      if (isContentRefusal(error) || !isTransientError(error) || attempt >= 2) throw error
+      const delay = 800 * (attempt + 1)
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, delay)
+        if (request.signal) {
+          request.signal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(new Error('模型调用已取消'))
+          }, { once: true })
+        }
+      })
+    }
+  }
 }
 
 /** The prompt for one batch: glossary, feedback, and the lines to translate. */
@@ -123,7 +211,7 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
   if (mode === 'proofread') {
     lines.push('')
     lines.push('另外：先校正日文的识别错误再翻译。')
-    lines.push('- 修正同音字、漏字、重复、断句错误，保留说话人的语气、口癖和停顿感。')
+    lines.push('- 修正同音字、漏字、重复、断句错误，补上缺失的句读（、。？！），保留说话人的语气、口癖和停顿感。')
     lines.push('- 不要改写措辞，不要补出没说过的内容；没有把握的地方保持原样。')
     lines.push('- 输出的 jp 必须是校正后的日文。')
   }
@@ -142,42 +230,131 @@ function stripFence(text) {
  * Translate one batch through the session's model and write the result back.
  * Returns the same summary shape as applyBatch plus the route used.
  */
-export async function translateBatch(ctx, projectDir, options = {}) {
+/**
+ * Ask the model for one batch and validate the reply without writing cues.
+ * The caller decides when to apply it, so parallel batches can be written in
+ * order and never leave a gap in the file.
+ */
+export async function prepareBatchLines(ctx, projectDir, options = {}) {
   const { cues, fragments } = loadProject(projectDir)
   const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
   const batches = planBatches(fragments, cues)
   const batch = options.batch
     ? batches.find((item) => item.id === options.batch)
     : nextBatch(batches, cues)
-  if (!batch) return { done: true, message: '所有批次都已翻译' }
+  if (!batch) {
+    if (options.batch) throw new Error('批次 ' + options.batch + ' 不在当前计划里，请重试')
+    return { done: true, message: '所有批次都已翻译' }
+  }
 
   const feedback = feedbackForBatch(projectDir, batch.id)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
   const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode)
-  const raw = await completeText(ctx, route, { prompt, signal: options.signal })
-  const text = stripFence(raw)
-  const lines = salvageLines(text)
-  if (!lines) {
-    throw new Error(
-      `模型没有按格式返回（${route.provider}/${route.model}）。原始回复的前 200 字：${text.slice(0, 200)}`,
-    )
+  const check = (candidate) => applyBatch(projectDir, { batch: batch.id, lines: candidate, dryRun: true })
+
+  const ask = async (text) => {
+    let raw
+    try {
+      raw = await completeText(ctx, route, { prompt: text, signal: options.signal })
+    } catch (error) {
+      if (isContentRefusal(error)) {
+        const detail = String(error.providerMessage || error.message || error)
+        throw new Error(
+          `批次 ${batch.id} 被模型拒绝（内容审核，${route.provider}/${route.model}）：${detail}\n`
+          + '可以换一个允许该内容的模型（例如自托管模型），或用「逐条修改」手动填写这一批。',
+        )
+      }
+      throw error
+    }
+    const stripped = stripFence(raw)
+    const lines = salvageLines(stripped)
+    if (!lines) {
+      throw new Error(
+        `模型没有按格式返回（${route.provider}/${route.model}）。原始回复的前 200 字：${stripped.slice(0, 200)}`,
+      )
+    }
+    return lines
   }
-  const applied = applyBatch(projectDir, { batch: batch.id, lines })
+
+  let lines = await ask(prompt)
+  let preview
+  try {
+    preview = check(lines)
+  } catch (error) {
+    const reason = String(error && error.message ? error.message : error)
+    const retryPrompt = `${prompt}
+
+注意：上一轮输出没有通过校验（${reason}）。请重新输出：
+- 严格一行对一行，from-to 与输入完全一致，不合并、不拆分、不越界；
+- 每一行都必须有中文；纯音乐、音效或无法翻译的行输出 "from-to|<skip>"，不要留空。`
+    lines = await ask(retryPrompt)
+    preview = check(lines)
+  }
+
   saveRoute(projectDir, route)
-  return { ...applied, route: `${route.provider}/${route.model}`, feedback: feedback.length }
+  return { batch, lines, route, feedback: feedback.length, preview }
+}
+
+/** Translate one batch and write it immediately (used by the single-batch tool). */
+export async function translateBatch(ctx, projectDir, options = {}) {
+  const prepared = await prepareBatchLines(ctx, projectDir, options)
+  if (prepared.done) return prepared
+  const applied = applyBatch(projectDir, { batch: prepared.batch.id, lines: prepared.lines })
+  return { ...applied, route: `${prepared.route.provider}/${prepared.route.model}`, feedback: prepared.feedback }
 }
 
 /** Translate every remaining batch, reporting progress after each one. */
 export async function translateRemaining(ctx, projectDir, options = {}) {
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
+  const { cues, fragments } = loadProject(projectDir)
+  const batches = planBatches(fragments, cues)
+  const pending = batches.filter((batch) => !batchState(batch, cues).translated).map((batch) => batch.id)
+  if (pending.length === 0) return { batches: [], route: `${route.provider}/${route.model}` }
+
+  const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 1, 8))
+  const results = new Array(pending.length)
   const done = []
-  for (;;) {
-    if (options.signal && options.signal.aborted) throw new Error('已取消')
-    const result = await translateBatch(ctx, projectDir, { ...options, route })
-    if (result.done) break
-    done.push(result.batch)
-    if (options.onProgress) options.onProgress(done.length, result.batch)
-    if (options.limit && done.length >= options.limit) break
+  const failures = []
+  let nextSlot = 0
+  let applySlot = 0
+  let limitHit = false
+
+  const flush = () => {
+    while (applySlot < pending.length && results[applySlot]) {
+      const item = results[applySlot]
+      applyBatch(projectDir, { batch: item.batch.id, lines: item.lines })
+      done.push(item.batch.id)
+      if (options.onProgress) options.onProgress(done.length, item.batch.id)
+      results[applySlot] = null
+      applySlot += 1
+      if (options.limit && done.length >= options.limit) limitHit = true
+    }
   }
+
+  const worker = async () => {
+    for (;;) {
+      if (options.signal && options.signal.aborted) throw new Error('已取消')
+      if (limitHit) return
+      const slot = nextSlot
+      if (slot >= pending.length) return
+      nextSlot += 1
+      try {
+        const prepared = await prepareBatchLines(ctx, projectDir, { ...options, route, batch: pending[slot] })
+        if (prepared.done) return
+        results[slot] = prepared
+        flush()
+      } catch (error) {
+        failures.push(String(error && error.message ? error.message : error))
+        return
+      }
+    }
+  }
+
+  // Model calls run in parallel; the writes above happen strictly in batch order,
+  // so the cue file always stays contiguous.
+  const workers = Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
+  await Promise.all(workers)
+  if (failures.length > 0) throw new Error(failures[0])
   return { batches: done, route: `${route.provider}/${route.model}` }
 }
+

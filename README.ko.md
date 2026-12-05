@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:f3562069ca01 -->
+<!-- translated-from: README.md sha256:24b126ef81da -->
 
 DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 이중 언어 SRT로 변환합니다. 필요한 런타임(ffmpeg, CPython, PyTorch, transformers)은 지정한 디렉터리에 모두 설치되므로 Python, ffmpeg, 모델을 미리 준비할 필요가 없습니다.
 
@@ -36,6 +36,8 @@ DeepSeek Harness(DSH)용 자막 플러그인으로, 일본어 영상을 일중 �
 미구현: ASS 내보내기(스타일 자막).
 
 ## 사용 방법
+
+용어집(인명·용어·배경 템플릿)은 프로젝트 간 공유되며 번역할 때 자동으로 합쳐집니다. 품질 보고서는 빈 줄, 너무 짧거나 긴 줄, 가나 혼입, 길이 비율, 거의 동시에 중복된 줄을 모아 보여 줍니다. "정리"는 짧은 줄을 합치고 긴 줄을 나누며, "스마트 분할"은 의미와 화자 전환에 따라 다시 나눕니다. 자막은 영상과 같은 폴더에 같은 이름으로 내보낼 수 있고(기존 파일은 `(1)`, `(2)`로 이름 변경), 전사 후 `audio.wav`를 삭제해 공간을 절약할 수 있습니다.
 
 패널 하단의 「사용 설명」에서 같은 안내를 열 수 있습니다. 처음 사용하는 순서:
 

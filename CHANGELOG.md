@@ -6,6 +6,42 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+### Added
+
+- A shared glossary library for names, terms and background presets, merged into every
+  project at translation time with project entries taking precedence.
+- A quality report that lists empty, very short or very long lines, kana inside Chinese,
+  odd length ratios and near-simultaneous duplicates.
+- "Tidy" (merge short lines, split long ones) and "Smart split" (the model re-segments a
+  long passage by meaning and speaker turns).
+- Export next to the video: same file name, and an existing subtitle is renamed with the
+  Windows `(1)`, `(2)` suffix first.
+- Deleting a project's extracted audio, keeping the transcript and subtitles.
+- An optional concurrent translation mode. It is off by default; when enabled the model
+  calls run in parallel while writes stay in batch order.
+
+### Changed
+
+- Transcription uses sentence timestamps and re-reads two seconds before each region, which
+  fixes the repeated-question loops and the dialogue that was skipped mid-conversation.
+- Merging short lines no longer folds repeated speech, and both languages get punctuation
+  at the joint when it is needed.
+- The translation prompt asks for spoken, subtitle-style Chinese and gives short examples;
+  names follow the glossary even when the kana differ.
+
+### Fixed
+
+- A `<skip>` marker written in the Chinese column leaked into the subtitle as text.
+- Concurrent writes could leave a gap in the cue file; the writer now applies batches in order.
+
+### Decisions
+
+- Word-level timestamps are not enabled: the current transformers pipeline cannot emit them
+  for this model, and switching the ASR backend is a separate change.
+- Concurrency stays opt-in because providers may rate-limit aggressive parallel requests.
+
 ## [0.3.3] - 2026-12-05
 
 ### Fixed
@@ -189,7 +225,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.0
 [0.3.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.3
 [0.3.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.1

@@ -80,16 +80,16 @@ describe('completeText', () => {
 
 describe('buildPrompt', () => {
   const fragments = [
-    { start: 0, end: 2, text: '山田花子です' },
+    { start: 0, end: 2, text: '山田さんです' },
     { start: 2, end: 4, text: 'よろしく' },
   ]
   const batch = { id: '1-2', from: 1, to: 2, fragments: 2, chars: 14 }
-  const glossary = { terms: [{ jp: '山田花子', zh: '山田花子' }], corrections: [] }
+  const glossary = { terms: [{ jp: '山田さん', zh: '山田さん' }], corrections: [] }
 
   it('includes glossary terms that appear in the batch', () => {
     const prompt = buildPrompt('/tmp/x', batch, fragments, [], glossary, [])
-    assert.match(prompt, /山田花子 → 山田花子/)
-    assert.match(prompt, /1\|山田花子です/)
+    assert.match(prompt, /山田さん → 山田さん/)
+    assert.match(prompt, /1\|山田さんです/)
     assert.match(prompt, /2\|よろしく/)
   })
 

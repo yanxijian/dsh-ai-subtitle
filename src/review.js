@@ -139,7 +139,8 @@ export function parseLines(text) {
       const separator = rest.indexOf('|')
       const jp = (separator >= 0 ? rest.slice(0, separator) : rest).trim()
       const zh = separator >= 0 ? rest.slice(separator + 1).trim() : ''
-      if (jp === '<skip>' || jp.toLowerCase() === '<skip>') {
+      // Models sometimes put the marker in the Chinese column; treat it the same.
+      if (jp === '<skip>' || jp.toLowerCase() === '<skip>' || zh === '<skip>' || zh.toLowerCase() === '<skip>') {
         rows.push({ from, to, jp: '', zh: '', skip: true, line: position + 1 })
         return
       }
@@ -246,10 +247,13 @@ export function applyBatch(projectDir, options = {}) {
   }
 
   const merged = mergeCues(cues, rows, batch)
-  const coverage = validateCues(merged, fragments.length, { requireFull: false })
-  if (!coverage.ok) throw new Error('字幕内容不连续：' + describeCoverageErrors(coverage.errors).slice(0, 5).join('；'))
-
-  writeAtomic(cuesPath, merged)
+  // A dry run only checks the batch's own rows; the real write happens later in
+  // batch order, so a temporary gap from a parallel translation is fine here.
+  if (!options.dryRun) {
+    const coverage = validateCues(merged, fragments.length, { requireFull: false })
+    if (!coverage.ok) throw new Error('字幕内容不连续：' + describeCoverageErrors(coverage.errors).slice(0, 5).join('；'))
+    writeAtomic(cuesPath, merged)
+  }
   return {
     batch: batch.id,
     cues: rows.length,

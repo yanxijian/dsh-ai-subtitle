@@ -11,3 +11,12 @@ __pycache__/
 *.vtt
 subwork/
 *.tgz
+*.mkv
+*.mp4
+*.wav
+*.mp3
+asr.json
+cues.json
+meta.json
+feedback.json
+hints.json

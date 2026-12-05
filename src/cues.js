@@ -18,7 +18,7 @@ export function validateCues(cues, total, options = {}) {
   const errors = []
   if (cues.length === 0) return { ok: false, errors: ['no cues'] }
   let cursor = Number(cues[0].from)
-  let splittable = null
+  let previous = null
   let lastTo = 0
   for (const cue of cues) {
     const from = Number(cue.from)
@@ -31,16 +31,18 @@ export function validateCues(cues, total, options = {}) {
       errors.push(`invalid range ${from}-${to}`)
       continue
     }
-    const isRepeatOfSplit = splittable !== null && from === splittable && to === splittable
-    // A split group may close with a range that starts on the split fragment.
-    const closesSplit = splittable !== null && from === splittable && to > from
-    if (!isRepeatOfSplit && !closesSplit && from !== cursor) {
+    // Consecutive cues with the same range are one sentence split into several
+    // subtitles; their explicit start/end carries the timing.
+    const repeats = previous !== null && from === previous.from && to === previous.to
+    const closesSplit = previous !== null && from === previous.from && to > previous.to
+    if (!repeats && !closesSplit && from !== cursor) {
       errors.push(`expected from=${cursor}, got ${from} (…${String(cue.jp).slice(0, 20)})`)
     }
-    if (to === from) splittable = isRepeatOfSplit ? splittable : from
-    else splittable = null
-    cursor = Math.max(cursor, to + 1)
-    lastTo = Math.max(lastTo, to)
+    if (!repeats) {
+      cursor = Math.max(cursor, to + 1)
+      lastTo = Math.max(lastTo, to)
+      previous = { from, to }
+    }
   }
   // Export needs the whole file; an incremental write only needs a contiguous prefix.
   if (options.requireFull !== false && lastTo !== total) errors.push(`coverage ends at ${lastTo}, expected ${total}`)
@@ -252,3 +254,214 @@ export function writeSrt(path, rows) {
   writeFileSync(path, '\uFEFF' + toSrt(rows), 'utf8')
 }
 
+/**
+ * Merge adjacent short cues so a one-word answer does not become a subtitle of
+ * its own. Conservative by default: both sides must be short, close in time,
+ * and carry no manual timing or skip marker.
+ * @param cues - cues ordered by fragment range.
+ * @param fragments - asr fragments, for cue times and gaps.
+ * @param options - thresholds; the defaults match the panel's wording.
+ * @returns the merged list plus how many merges happened.
+ */
+export function mergeShortCues(cues, fragments, options = {}) {
+  const maxGapMs = options.maxGapMs ?? 800
+  const maxEachChars = options.maxEachChars ?? 10
+  const maxCombinedChars = options.maxCombinedChars ?? 24
+  const maxSpanMs = options.maxSpanMs ?? 6500
+  const startMs = (cue) => Math.round((cue.start !== undefined ? Number(cue.start) : fragments[cue.from - 1].start) * 1000)
+  const endMs = (cue) => Math.round((cue.end !== undefined ? Number(cue.end) : fragments[cue.to - 1].end) * 1000)
+  const mergeable = (cue) => !cue.skip && cue.start === undefined && cue.end === undefined && String(cue.zh || '').trim() !== ''
+
+  const merged = []
+  let count = 0
+  for (const cue of cues) {
+    const previous = merged[merged.length - 1]
+    if (
+      previous
+      && mergeable(previous)
+      && mergeable(cue)
+      && Number(previous.to) + 1 === Number(cue.from)
+      && startMs(cue) - endMs(previous) <= maxGapMs
+      && endMs(cue) - startMs(previous) <= maxSpanMs
+      // Repeated lines are real speech: keep both subtitles instead of folding
+      // them into one.
+      && String(previous.zh || '') !== String(cue.zh || '')
+      && String(previous.jp || '') !== String(cue.jp || '')
+      && String(previous.zh).length <= maxEachChars
+      && String(cue.zh).length <= maxEachChars
+      && String(previous.zh).length + String(cue.zh).length <= maxCombinedChars
+    ) {
+      merged[merged.length - 1] = {
+        from: previous.from,
+        to: cue.to,
+        jp: joinJapanese(previous.jp, cue.jp),
+        zh: joinClauses(previous.zh, cue.zh),
+      }
+      count += 1
+      continue
+    }
+    merged.push({ ...cue })
+  }
+  return { cues: merged, merged: count }
+}
+
+/** Join two clauses, keeping a separator when the left side would otherwise run on. */
+/** Same rule for Japanese: keep punctuation, add a period between clauses. */
+function joinJapanese(left, right) {
+  const a = String(left || '').trim()
+  const b = String(right || '').trim()
+  if (!a) return b
+  if (!b) return a
+  if (/[、。？！…?!.,;:]$/.test(a) || /^[、。？！…?!.,;:]/.test(b)) return a + b
+  return a.length >= 3 || b.length >= 3 ? a + '。' + b : a + b
+}
+
+function joinClauses(left, right) {
+  const a = String(left || '').trim()
+  const b = String(right || '').trim()
+  if (!a) return b
+  if (!b) return a
+  if (/[，。？！…、；：?!.,;:]$/.test(a) || /^[，。？！…、；：?!.,;:]/.test(b)) return a + b
+  return a.length >= 3 || b.length >= 3 ? a + '。' + b : a + b
+}
+
+/** Split one text into chunks no longer than max, preferring punctuation and spaces. */
+function chunkText(value, max) {
+  const tokens = value.match(/[^\s，。？！；、…：]+\s*|[，。？！；、…：]+\s*/g) || [value]
+  const chunks = []
+  let current = ''
+  for (const token of tokens) {
+    if (!current) {
+      current = token
+      continue
+    }
+    if ((current + token).trim().length <= max) current += token
+    else {
+      chunks.push(current.trim())
+      current = token
+    }
+  }
+  if (current.trim()) chunks.push(current.trim())
+  const out = []
+  for (const chunk of chunks) {
+    if (chunk.length <= max) {
+      out.push(chunk)
+      continue
+    }
+    let rest = chunk
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf(' ', max)
+      if (cut <= 0) cut = max
+      out.push(rest.slice(0, cut).trim())
+      rest = rest.slice(cut).trim()
+    }
+    if (rest) out.push(rest)
+  }
+  return out
+}
+
+/** Split into exactly count parts, cutting at the nearest space. */
+function splitExact(value, count) {
+  const trimmed = value.trim()
+  const out = []
+  let start = 0
+  for (let index = 1; index < count; index += 1) {
+    const target = Math.round((trimmed.length * index) / count)
+    let cut = trimmed.lastIndexOf(' ', target)
+    if (cut <= start) cut = target
+    out.push(trimmed.slice(start, cut).trim())
+    start = cut
+  }
+  out.push(trimmed.slice(start).trim())
+  return out.filter(Boolean)
+}
+
+/** Divide the Japanese text into count parts, preferring punctuation boundaries. */
+function splitJapanese(value, count) {
+  const parts = value.match(/[^、。！？…]+[、。！？…]?/g) || [value]
+  if (parts.length === count) return parts
+  const out = []
+  let consumed = 0
+  for (let i = 0; i < count; i += 1) {
+    const end = Math.round((value.length * (i + 1)) / count)
+    out.push(value.slice(consumed, end))
+    consumed = end
+  }
+  return out
+}
+
+/**
+ * Split over-long cues at punctuation and spread the fragment's time across the
+ * pieces by character count, so one ASR fragment of 30 seconds becomes several
+ * readable subtitles instead of one wall of text.
+ * @param cues - cues ordered by fragment range.
+ * @param fragments - asr fragments, for the original time span.
+ * @param options - maxZh (default 24), maxSeconds (default 10).
+ */
+export function splitLongCues(cues, fragments, options = {}) {
+  const maxZh = options.maxZh ?? 24
+  const result = []
+  let split = 0
+  for (const cue of cues) {
+    const zh = String(cue.zh || '')
+    const jp = String(cue.jp || '')
+    const manual = cue.start !== undefined || cue.end !== undefined
+    if (cue.skip || manual) {
+      result.push(cue)
+      continue
+    }
+    const start = fragments[Number(cue.from) - 1].start
+    const end = fragments[Number(cue.to) - 1].end
+    const span = end - start
+    const maxSeconds = options.maxSeconds ?? 10
+    const byText = Math.ceil(zh.length / maxZh)
+    const byTime = Math.ceil(span / maxSeconds)
+    const count = Math.max(byText, byTime)
+    if (count < 2) {
+      result.push(cue)
+      continue
+    }
+    const units = zh.split(/[\s，。？！；、…：]+/).filter(Boolean)
+    if (byText < 2 && units.length < 2 && (span <= 15 || zh.length < 8)) {
+      result.push(cue)
+      continue
+    }
+    let zhParts = []
+    let pieces = count
+    for (;;) {
+      zhParts = zh.length > maxZh
+        ? (() => {
+            const chunks = chunkText(zh, maxZh)
+            return chunks.length >= pieces ? chunks : splitExact(zh, pieces)
+          })()
+        : splitExact(zh, pieces)
+      const total = zhParts.reduce((sum, part) => sum + part.length, 0)
+      const longest = Math.max(...zhParts.map((part) => part.length))
+      if ((longest / total) * span <= maxSeconds || pieces >= 12) break
+      pieces += 1
+    }
+    if (zhParts.length < 2) {
+      result.push(cue)
+      continue
+    }
+    const jpParts = splitJapanese(jp, zhParts.length)
+    const totalChars = zhParts.reduce((sum, part) => sum + part.length, 0)
+    const round = (value) => Number(value.toFixed(3))
+    let cursor = start
+    for (let index = 0; index < zhParts.length; index += 1) {
+      const share = (span * zhParts[index].length) / totalChars
+      const next = index === zhParts.length - 1 ? end : round(cursor + share)
+      result.push({
+        from: cue.from,
+        to: cue.to,
+        jp: jpParts[index] ?? '',
+        zh: zhParts[index],
+        start: round(cursor),
+        end: next,
+      })
+      cursor = next
+    }
+    split += zhParts.length - 1
+  }
+  return { cues: result, split }
+}

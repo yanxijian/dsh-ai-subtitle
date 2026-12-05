@@ -182,17 +182,17 @@ describe('applyBatch', () => {
       join(dir, 'glossary.json'),
       JSON.stringify({
         version: 1,
-        terms: [{ jp: '山田花子', zh: '山田花子' }],
-        corrections: [{ from: 'ヤマダ', to: '山田' }],
+        terms: [{ jp: '伊東さん', zh: '伊東先生' }],
+        corrections: [{ from: '伊藤', to: '伊東' }],
       }),
       'utf8',
     )
-    const result = applyBatch(dir, { batch: '1-2', lines: '1-2|ヤマダ真梨子です|我是ヤマダ真梨子' })
-    assert.deepEqual(result.corrections, ['ヤマダ→山田'])
-    assert.deepEqual(result.glossaryMissing, ['山田花子→山田花子'])
+    const result = applyBatch(dir, { batch: '1-2', lines: '1-2|伊藤さんです|我是伊藤' })
+    assert.deepEqual(result.corrections, ['伊藤→伊東'])
+    assert.deepEqual(result.glossaryMissing, ['伊東さん→伊東先生'])
 
     const stored = JSON.parse(readFileSync(join(dir, 'cues.json'), 'utf8'))
-    assert.equal(stored[0].jp, '山田花子です')
+    assert.equal(stored[0].jp, '伊東さんです')
   })
 
   it('blocks on a strict glossary miss', () => {

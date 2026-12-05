@@ -11,11 +11,11 @@
   "version": 1,
   "strict": false,
   "terms": [
-    { "jp": "山田花子", "zh": "山田花子", "kind": "name" },
+    { "jp": "山田さん", "zh": "山田さん", "kind": "name" },
     { "jp": "マスター", "zh": "老板", "kind": "term" }
   ],
   "corrections": [
-    { "from": "ヤマダ", "to": "山田", "reason": "ASR 误听" }
+    { "from": "伊藤", "to": "伊東", "reason": "ASR 误听" }
   ]
 }
 ```
@@ -30,7 +30,7 @@
 
 ```sh
 subtitle_glossary { project: "…", action: "export" }        # 写到 <project>/glossary.csv
-subtitle_glossary { project: "…", action: "import", path: "D:\\glossary.csv" }
+subtitle_glossary { project: "…", action: "import", path: "<path>\\glossary.csv" }
 subtitle_glossary { project: "…", action: "import", from: "https://example.com/glossary.csv" }
 ```
 
@@ -39,7 +39,7 @@ CSV 只有四列，第一行是表头：
 ```csv
 type,jp,zh,note
 term,マスター,老板,称呼
-correction,ヤマダ,山田,ASR 误听
+correction,伊藤,伊東,ASR 误听
 ```
 
 - `type` 为 `term` 时约束中文译法，为 `correction` 时替换日文；

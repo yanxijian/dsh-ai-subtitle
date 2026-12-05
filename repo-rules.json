@@ -7,7 +7,8 @@
     "build",
     ".venv",
     "__pycache__",
-    ".repo-rules"
+    ".repo-rules",
+    ".tmp"
   ],
   "skip_prefixes": [
     "build-"
@@ -113,12 +114,30 @@
       "message": "do not name or compare with an unrelated product; describe this plugin only"
     },
     {
-      "id": "internal-workspace",
+      "id": "absolute-path",
       "globs": [
-        "*.md"
+        "*.md",
+        "docs/*.md",
+        "client.js"
       ],
-      "pattern": "D:\\\\Codes|codes-workspace|workspace\\.json",
-      "message": "this repository is public; do not reference the private workspace layout"
+      "pattern": "[A-Za-z]:\\\\",
+      "message": "documents and panel text must not carry a drive-letter path; use %LOCALAPPDATA% or <path>"
+    },
+    {
+      "id": "user-profile",
+      "globs": [
+        "*"
+      ],
+      "pattern": "[\\\\/]Users[\\\\/]",
+      "message": "do not include a personal user-profile path"
+    },
+    {
+      "id": "email",
+      "globs": [
+        "*"
+      ],
+      "pattern": "[\\w.+-]+@[\\w-]+\\.[A-Za-z]{2,}",
+      "message": "do not include an email address"
     }
   ],
   "headers": {
