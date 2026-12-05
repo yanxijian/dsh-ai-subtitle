@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-subtitle",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Japanese video to bilingual JP/zh subtitles inside DeepSeek Harness: a self-installing ffmpeg, Python and Whisper runtime, cue editing and SRT export.",
   "type": "module",
   "main": "index.js",

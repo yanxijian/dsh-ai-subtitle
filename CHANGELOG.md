@@ -6,6 +6,15 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-06
+
+### Fixed
+
+- Long speech regions were cut into twenty-second pieces, and Whisper could
+  collapse the tail of one into a single hallucinated line, dropping every
+  utterance after it. Pieces are now at most twelve seconds, which keeps the
+  decode stable; the two-second lead-in continues to supply context.
+
 ## [0.4.1] - 2026-12-06
 
 ### Fixed
@@ -233,7 +242,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.2
 [0.4.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.1
 [0.4.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.0
 [0.3.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.3.3
