@@ -57,6 +57,26 @@ the reasoning is the part that does not survive in the code.
   double-submit actions, keeps long-running jobs attached across transient
   poll failures, keeps the runtime-directory input as a draft until committed,
   and restores the saved per-project model route.
+- The runtime installer follows a pinned recipe (Python 3.12.10, torch 2.11.0,
+  transformers 5.27.1, numpy 2.5.5), selects CUDA only when `nvidia-smi`
+  reports an NVIDIA GPU (or CPU via `DSH_SUBTITLE_TORCH`), verifies actual
+  versions after installation and uses the alternate PyPI mirror on failure.
+- Downloads now resume with validated HTTP Range requests, retry transient
+  failures, enforce idle/overall timeouts and Content-Length/Content-Range
+  completeness, and verify pinned size/SHA-256 before promoting a `.part`
+  file. The cached Python installer is verified before it is executed.
+- Installer output is line-buffered with bounded memory and written to a
+  persistent `logs/install-*.log`; errors and `lastInstall` receipts include
+  the log path, and torch dependency/download phases report clearer progress.
+- Worker overlap cleanup now aligns normalized prefixes with the original
+  text and never re-adds the full result when timestamped chunks existed but
+  were filtered. Transcription checkpoints are written atomically after each
+  piece; a matching retry resumes from the next piece (forcing CPU after a
+  CUDA fallback), and the final `asr.json` is atomic. Reading PCM16 converts
+  in blocks to avoid a second full-audio copy.
+- `transcribe` reuses the newest unfinished checkpointed project for the same
+  media path, so retrying a failed or cancelled long transcription resumes
+  instead of starting over.
 
 ## [0.4.3] - 2026-12-06
 

@@ -7,12 +7,28 @@ Prints NDJSON events on stdout; the final result is written to --out.
 Strategy: split the audio into speech regions with an energy VAD, then transcribe
 each region on its own. Fixed-window chunking makes Whisper repeat whole sentences
 over silence, which is exactly what a 19-minute talk recording is full of.
+
+Checkpoint/resume contract:
+  <out>.checkpoint.json (version 1) is written atomically next to --out before
+  inference starts and after each completed piece. It contains a signature of
+  the audio content, model, language and VAD piece plan; the next piece index;
+  the fragments completed so far; the chosen device; and whether CPU fallback
+  was already used. A matching checkpoint resumes at "next"; a CPU/fallback
+  checkpoint forces CPU so a retry does not probe broken CUDA again. A missing
+  checkpoint starts fresh; a corrupt, stale or mismatched one is ignored and
+  removed. The checkpoint is removed only after the final asr.json is written
+  atomically. On a failed or cancelled process it remains for the next attempt.
+  The CLI and output JSON format are unchanged; deleting the checkpoint safely
+  forces a fresh run.
 """
 import argparse
 import gc
+import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 import wave
 
 import numpy as np
@@ -27,9 +43,47 @@ def read_wav(path):
         if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
             raise SystemExit("expected mono PCM16 wav")
         rate = handle.getframerate()
-        data = handle.readframes(handle.getnframes())
-    audio = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+        total = handle.getnframes()
+        # Convert in small blocks so a long recording never holds both the
+        # whole PCM16 byte string and a whole int16 array alongside float32.
+        audio = np.empty(total, dtype=np.float32)
+        offset = 0
+        while offset < total:
+            chunk = handle.readframes(min(total - offset, 65536))
+            if not chunk:
+                break
+            values = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
+            count = len(values)
+            audio[offset:offset + count] = values / 32768.0
+            offset += count
+        if offset != total:
+            audio = audio[:offset]
     return audio, rate
+
+
+OVERLAP_STRIP_RE = re.compile(r"[\s、。？！…,.!?]")
+
+
+def normalized_for_overlap(text):
+    """Text used only to compare a repeated chunk and its earlier version."""
+    return OVERLAP_STRIP_RE.sub("", text)
+
+
+def strip_normalized_prefix(text, normalized_length):
+    """Remove the original characters covering the first N comparable chars.
+
+    Prefix comparison ignores punctuation and whitespace, so slicing the raw
+    string by the previous raw text's length can cut into the kept suffix.
+    Count the same characters on the original text instead and let the caller
+    strip any remaining leading separators.
+    """
+    consumed = 0
+    position = 0
+    while position < len(text) and consumed < normalized_length:
+        if not OVERLAP_STRIP_RE.match(text[position]):
+            consumed += 1
+        position += 1
+    return text[position:]
 
 
 # The quiet tail is a safer noise estimate than p20 when speech is dense. A
@@ -145,9 +199,10 @@ LEAD_OUT = 0.4
 class PipelineState:
     """The active pipeline and its device; replaced at most once after CUDA inference fails."""
 
-    def __init__(self, pipe, device):
+    def __init__(self, pipe, device, fallback_used=False):
         self.pipe = pipe
         self.device = device
+        self.fallback_used = bool(fallback_used)
 
 
 class TranscriptionError(RuntimeError):
@@ -178,6 +233,162 @@ def plan_pieces(audio, rate):
     return pieces
 
 
+CHECKPOINT_VERSION = 1
+CHECKPOINT_SUFFIX = ".checkpoint.json"
+CHECKPOINT_VAD_VERSION = "energy-p5x1.8-1"
+
+
+def checkpoint_path(out_path):
+    return str(out_path) + CHECKPOINT_SUFFIX
+
+
+def atomic_write_json(path, payload):
+    """Write JSON through a same-directory temp file, fsync, and os.replace."""
+    target = os.path.abspath(path)
+    directory = os.path.dirname(target)
+    fd, temp = tempfile.mkstemp(prefix=os.path.basename(target) + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+        temp = None
+    finally:
+        if temp is not None:
+            try:
+                os.remove(temp)
+            except FileNotFoundError:
+                pass
+
+
+def remove_checkpoint(path):
+    """Delete a checkpoint if present; a missing file is not an error."""
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def build_checkpoint_signature(audio, rate, model, language, pieces):
+    """Identify the exact audio/model/language/VAD plan a checkpoint belongs to."""
+    contiguous = np.ascontiguousarray(audio, dtype=np.float32)
+    audio_digest = hashlib.sha256(memoryview(contiguous).cast("B")).hexdigest()
+    piece_bytes = json.dumps(
+        [[float(start), float(end)] for start, end in pieces],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return {
+        "audio_sha256": audio_digest,
+        "audio_samples": int(len(audio)),
+        "sample_rate": int(rate),
+        "model": str(model),
+        "language": str(language),
+        "piece_count": int(len(pieces)),
+        "pieces_sha256": hashlib.sha256(piece_bytes).hexdigest(),
+        "vad_version": CHECKPOINT_VAD_VERSION,
+        "lead_in": LEAD_IN,
+        "lead_out": LEAD_OUT,
+    }
+
+
+def _valid_fragment(value):
+    if not isinstance(value, dict):
+        return False
+    for key in ("start", "end"):
+        number = value.get(key)
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            return False
+    return isinstance(value.get("text"), str)
+
+
+def _discard_checkpoint(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def load_checkpoint(path, signature, total):
+    """Return a validated matching checkpoint, otherwise discard it and return None."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, UnicodeError):
+        _discard_checkpoint(path)
+        return None
+
+    valid = isinstance(data, dict)
+    if valid:
+        valid = (
+            data.get("version") == CHECKPOINT_VERSION
+            and data.get("signature") == signature
+            and isinstance(data.get("next"), int)
+            and not isinstance(data.get("next"), bool)
+            and 0 <= data["next"] <= total
+            and isinstance(data.get("fragments"), list)
+            and all(_valid_fragment(fragment) for fragment in data["fragments"])
+            and data.get("device") in ("cuda", "cpu")
+            and isinstance(data.get("fallback_used"), bool)
+        )
+    if not valid:
+        _discard_checkpoint(path)
+        return None
+    if data["next"] == 0 and data["fragments"]:
+        _discard_checkpoint(path)
+        return None
+    if data["fallback_used"] and data["device"] != "cpu":
+        _discard_checkpoint(path)
+        return None
+    return data
+
+
+def load_resume(path, signature, total):
+    """Load the resumable state, defaulting to a fresh run when no usable file exists."""
+    data = load_checkpoint(path, signature, total)
+    if data is None:
+        return {
+            "next": 0,
+            "fragments": [],
+            "force_cpu": False,
+            "fallback_used": False,
+            "device": None,
+        }
+    return {
+        "next": data["next"],
+        "fragments": [dict(fragment) for fragment in data["fragments"]],
+        # Any checkpoint that already ran on CPU stays on CPU. This is more
+        # conservative than only checking fallback_used, and guarantees a
+        # fallback checkpoint never probes broken CUDA again.
+        "force_cpu": data["device"] == "cpu" or data["fallback_used"],
+        "fallback_used": data["fallback_used"],
+        "device": data["device"],
+    }
+
+
+def save_checkpoint(path, signature, next_index, fragments, device, fallback_used):
+    payload = {
+        "version": CHECKPOINT_VERSION,
+        "signature": signature,
+        "next": int(next_index),
+        "fragments": fragments,
+        "device": device,
+        "fallback_used": bool(fallback_used),
+    }
+    atomic_write_json(path, payload)
+
+
+def choose_device(requested_device, cuda_probe, force_cpu=False):
+    """Resolve the initial device without touching CUDA when a checkpoint forces CPU."""
+    if force_cpu or requested_device == "cpu":
+        return -1
+    return 0 if cuda_probe() else -1
+
+
 def _pipe_kwargs(language):
     return {
         "return_timestamps": True,
@@ -186,17 +397,17 @@ def _pipe_kwargs(language):
     }
 
 
-def _invoke_pipe(state, clip, language, fallback_factory, emit_event, fallback_used):
+def _invoke_pipe(state, clip, language, fallback_factory, emit_event):
     """Run one region, rebuilding on the CPU once if CUDA inference itself fails."""
     first_error = None
     try:
-        return state.pipe(clip, **_pipe_kwargs(language)), fallback_used
+        return state.pipe(clip, **_pipe_kwargs(language))
     except Exception as exc:
         # Keep only the message. An exception object retains its traceback
         # frames, which may keep the failed pipeline alive during the rebuild.
         first_error = str(exc)[:160]
 
-    if state.device != 0 or fallback_used or fallback_factory is None:
+    if state.device != 0 or state.fallback_used or fallback_factory is None:
         raise _RegionInferenceError(first_error)
     emit_event(
         type="info",
@@ -205,6 +416,8 @@ def _invoke_pipe(state, clip, language, fallback_factory, emit_event, fallback_u
     # Drop the last reference before rebuilding so the failed CUDA
     # pipeline can release its model weights and allocations.
     state.pipe = None
+    state.device = -1
+    state.fallback_used = True
     gc.collect()
     build_error = None
     new_pipe = None
@@ -218,27 +431,45 @@ def _invoke_pipe(state, clip, language, fallback_factory, emit_event, fallback_u
             % (first_error, build_error)
         )
     state.pipe = new_pipe
-    state.device = -1
-    fallback_used = True
     retry_error = None
     try:
-        return state.pipe(clip, **_pipe_kwargs(language)), fallback_used
+        return state.pipe(clip, **_pipe_kwargs(language))
     except Exception as exc:
         retry_error = str(exc)[:160]
     raise _RegionInferenceError(retry_error)
 
 
-def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=None, emit_event=emit):
-    """Transcribe planned regions and fail rather than return a silently partial transcript."""
+def transcribe_pieces(
+    audio,
+    rate,
+    pieces,
+    language,
+    state,
+    fallback_factory=None,
+    emit_event=emit,
+    start_index=0,
+    fragments=None,
+    on_checkpoint=None,
+):
+    """Transcribe remaining regions and fail rather than return a silently partial transcript.
+
+    ``start_index`` and ``fragments`` are restored checkpoint state. After each
+    contiguous successful piece ``on_checkpoint(next_index, fragments)`` is
+    called; after the first failed piece the checkpoint is not advanced past it.
+    """
     if not pieces:
         raise NoSpeechDetectedError("no speech detected: the energy VAD found no speech regions")
+    if not isinstance(start_index, int) or isinstance(start_index, bool) or not 0 <= start_index <= len(pieces):
+        raise ValueError("start_index is outside the piece list")
 
     total = len(pieces)
 
-    fragments = []
+    fragments = list(fragments or [])
     failed = []
-    fallback_used = False
-    for index, (begin, end) in enumerate(pieces):
+    completed_index = start_index
+    checkpoint_blocked = False
+    for index in range(start_index, total):
+        begin, end = pieces[index]
         # Whisper loops when a clip starts in the middle of a sentence; give it a
         # little of the preceding audio, then drop whatever it re-transcribes from
         # that lead-in so nothing is duplicated.
@@ -246,20 +477,24 @@ def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=Non
         clip_end = min(len(audio) / rate, end + LEAD_OUT)
         clip = audio[int(clip_start * rate): int(clip_end * rate)]
         result = None
+        region_failed = False
         if len(clip) >= rate * 0.2:
             try:
-                result, fallback_used = _invoke_pipe(
-                    state, clip, language, fallback_factory, emit_event, fallback_used
-                )
+                result = _invoke_pipe(state, clip, language, fallback_factory, emit_event)
             except _RegionInferenceError as exc:
+                region_failed = True
                 failed.append((index + 1, begin, end, str(exc)[:160]))
                 emit_event(type="info", msg="region %.1f-%.1fs failed: %s" % (begin, end, str(exc)[:120]))
+            except CpuFallbackError:
+                if not checkpoint_blocked and on_checkpoint:
+                    on_checkpoint(completed_index, fragments)
+                raise
         if result is not None:
             # Whisper returns sentence-level chunks with timestamps relative to the
             # clip; emitting one fragment per chunk gives real times instead of
             # spreading the VAD region's span over the text.
             chunks = result.get("chunks") or []
-            added = 0
+            saw_text_chunk = False
             span = clip_end - clip_start
             for chunk in chunks:
                 stamp = chunk.get("timestamp") or (None, None)
@@ -267,6 +502,7 @@ def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=Non
                 chunk_text = " ".join((chunk.get("text") or "").split())
                 if not chunk_text:
                     continue
+                saw_text_chunk = True
                 start_s = clip_start + (0.0 if chunk_start is None else max(0.0, float(chunk_start)))
                 end_s = clip_start + (span if chunk_end is None else min(span, float(chunk_end)))
                 # Content that lies entirely in the lead-in was already transcribed by
@@ -285,15 +521,15 @@ def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=Non
                     for prior in reversed(fragments[-6:]):
                         if start_s > prior["end"] + 0.3:
                             continue
-                        previous = re.sub(r"[\s、。？！…,.!?]", "", prior["text"])
-                        current = re.sub(r"[\s、。？！…,.!?]", "", chunk_text)
+                        previous = normalized_for_overlap(prior["text"])
+                        current = normalized_for_overlap(chunk_text)
                         if previous and current == previous:
                             prior["end"] = max(prior["end"], round(end_s, 3))
                             folded = True
                             break
                         if previous and current.startswith(previous):
-                            chunk_text = chunk_text.strip()
-                            chunk_text = re.sub(r"^[、。？！…,.!?\s]+", "", chunk_text[len(prior["text"]):]).strip()
+                            chunk_text = strip_normalized_prefix(chunk_text, len(previous))
+                            chunk_text = re.sub(r"^[、。？！…,.!?\s]+", "", chunk_text).strip()
                             if not chunk_text:
                                 prior["end"] = max(prior["end"], round(end_s, 3))
                                 folded = True
@@ -305,11 +541,21 @@ def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=Non
                     "end": round(end_s, 3),
                     "text": chunk_text,
                 })
-                added += 1
-            if added == 0:
+            if not saw_text_chunk:
                 text = " ".join((result.get("text") or "").split())
                 if text:
                     fragments.append({"start": round(begin, 3), "end": round(end, 3), "text": text})
+        if region_failed:
+            # Persist a device change (for example CPU fallback) without
+            # advancing past the failed piece. Later regions may still be
+            # attempted for error reporting, but they are not checkpointed.
+            if not checkpoint_blocked and on_checkpoint:
+                on_checkpoint(completed_index, fragments)
+            checkpoint_blocked = True
+        elif not checkpoint_blocked:
+            completed_index = index + 1
+            if on_checkpoint:
+                on_checkpoint(completed_index, fragments)
         if index % 5 == 0 or index == total - 1:
             emit_event(
                 type="progress",
@@ -356,16 +602,87 @@ def transcribe_pieces(audio, rate, pieces, language, state, fallback_factory=Non
     return fragments
 
 
+def transcribe_pieces_checkpointed(
+    audio,
+    rate,
+    pieces,
+    language,
+    state,
+    signature,
+    checkpoint_file,
+    start_index=0,
+    fragments=None,
+    fallback_factory=None,
+    emit_event=emit,
+):
+    """Transcribe pieces and atomically save the resumable state after each one."""
+    fragments = list(fragments or [])
+
+    def save(next_index, current_fragments):
+        save_checkpoint(
+            checkpoint_file,
+            signature,
+            next_index,
+            current_fragments,
+            "cuda" if state.device == 0 else "cpu",
+            state.fallback_used,
+        )
+
+    # Record the initial device choice too, so a build-time CPU fallback (or a
+    # resume that must stay on CPU) survives a crash before the first piece.
+    save(start_index, fragments)
+    return transcribe_pieces(
+        audio,
+        rate,
+        pieces,
+        language,
+        state,
+        fallback_factory=fallback_factory,
+        emit_event=emit_event,
+        start_index=start_index,
+        fragments=fragments,
+        on_checkpoint=save,
+    )
+
+
 def transcribe_torch(args, audio, rate):
     pieces = plan_pieces(audio, rate)
     if not pieces:
+        out_path = getattr(args, "out", None)
+        if out_path:
+            try:
+                remove_checkpoint(checkpoint_path(out_path))
+            except OSError:
+                pass
         raise NoSpeechDetectedError("no speech detected: the energy VAD found no speech regions")
+
+    checkpoint_file = checkpoint_path(args.out)
+    signature = build_checkpoint_signature(audio, rate, args.model, args.language, pieces)
+    resume = load_resume(checkpoint_file, signature, len(pieces))
+    start_index = resume["next"]
+    fragments = resume["fragments"]
+    if start_index >= len(pieces):
+        # Every piece was checkpointed before a crash or cancellation. Finish
+        # from the saved fragments without loading the model again.
+        emit(type="info", msg="resuming after region %d/%d; finalizing" % (start_index, len(pieces)))
+        cleaned = transcribe_pieces(
+            audio,
+            rate,
+            pieces,
+            args.language,
+            PipelineState(None, -1, resume["fallback_used"]),
+            start_index=start_index,
+            fragments=fragments,
+        )
+        return cleaned, ("cuda" if resume["device"] == "cuda" else "cpu"), "vad"
+    if start_index:
+        emit(type="info", msg="resuming at region %d/%d" % (start_index + 1, len(pieces)))
 
     import torch
 
-    want_cuda = args.device != "cpu" and torch.cuda.is_available()
-    device = 0 if want_cuda else -1
-    dtype = torch.float16 if want_cuda else torch.float32
+    device = choose_device(args.device, torch.cuda.is_available, resume["force_cpu"])
+    dtype = torch.float16 if device == 0 else torch.float32
+    fallback_used = bool(resume["fallback_used"])
 
     emit(type="stage", pct=5, msg="loading %s" % args.model)
     build_error = None
@@ -381,6 +698,7 @@ def transcribe_torch(args, audio, rate):
     if build_error is not None:
         emit(type="info", msg="cuda failed (%s); falling back to cpu" % build_error)
         device, dtype = -1, torch.float32
+        fallback_used = True
         gc.collect()
         try:
             torch.cuda.empty_cache()
@@ -389,7 +707,7 @@ def transcribe_torch(args, audio, rate):
         pipe = build_pipeline(args.model, device, dtype)
 
     emit(type="stage", pct=12, msg="%d speech regions" % len(pieces))
-    state = PipelineState(pipe, device)
+    state = PipelineState(pipe, device, fallback_used)
     del pipe
 
     def cpu_fallback(cause):
@@ -400,12 +718,16 @@ def transcribe_torch(args, audio, rate):
             pass
         return build_pipeline(args.model, -1, torch.float32)
 
-    fragments = transcribe_pieces(
+    fragments = transcribe_pieces_checkpointed(
         audio,
         rate,
         pieces,
         args.language,
         state,
+        signature,
+        checkpoint_file,
+        start_index=start_index,
+        fragments=fragments,
         fallback_factory=cpu_fallback,
     )
     return fragments, ("cuda" if state.device == 0 else "cpu"), "vad"
@@ -434,8 +756,11 @@ def main():
         "granularity": granularity,
         "fragments": fragments,
     }
-    with open(args.out, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=1)
+    atomic_write_json(args.out, payload)
+    try:
+        remove_checkpoint(checkpoint_path(args.out))
+    except OSError as exc:
+        emit(type="info", msg="could not remove checkpoint: %s" % str(exc)[:160])
 
     emit(type="stage", pct=100, msg="done")
     print(json.dumps({"ok": True, "fragments": len(fragments)}, ensure_ascii=False), flush=True)

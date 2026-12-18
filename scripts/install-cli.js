@@ -23,5 +23,11 @@ const job = {
 
 console.log(`root: ${L.root}`)
 console.log(`withModel: ${withModel}`)
-const result = await installRuntime(L, { withModel, model: DEFAULT_MODEL }, job)
-console.log(`RESULT: ${result}`)
+try {
+  const result = await installRuntime(L, { withModel, model: DEFAULT_MODEL }, job)
+  console.log(`RESULT: ${result}`)
+} catch (error) {
+  console.error(`INSTALL FAILED: ${String((error && error.message) || error)}`)
+  if (job.logFile) console.error(`install log: ${job.logFile}`)
+  process.exitCode = 1
+}

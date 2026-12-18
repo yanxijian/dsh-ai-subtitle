@@ -18,6 +18,10 @@ export function throwIfAborted(signal) {
   if (signal && signal.aborted) throw abortError(signal)
 }
 
+function errorWithLog(job, message) {
+  return job.logFile ? `${message} (install log: ${job.logFile})` : message
+}
+
 export function startJob(kind, title, body, meta = {}) {
   const id = `j${++seq}-${Date.now().toString(36)}`
   const controller = new AbortController()
@@ -32,6 +36,7 @@ export function startJob(kind, title, body, meta = {}) {
     result: null,
     error: null,
     log: [],
+    logFile: null,
     signal: controller.signal,
     controller,
     ...meta,
@@ -52,7 +57,7 @@ export function startJob(kind, title, body, meta = {}) {
       job.result = await body(job)
       if (controller.signal.aborted) {
         job.status = 'cancelled'
-        job.error = '已取消'
+        job.error = errorWithLog(job, '已取消')
       } else {
         job.status = 'done'
         job.report(100, 'done', '')
@@ -60,10 +65,10 @@ export function startJob(kind, title, body, meta = {}) {
     } catch (error) {
       if (controller.signal.aborted) {
         job.status = 'cancelled'
-        job.error = '已取消'
+        job.error = errorWithLog(job, '已取消')
       } else {
         job.status = 'failed'
-        job.error = String((error && error.message) || error)
+        job.error = errorWithLog(job, String((error && error.message) || error))
       }
     } finally {
       job.finishedAt = Date.now()
@@ -79,7 +84,7 @@ export function cancelJob(id, reason = '已取消') {
   job.note(`cancel requested (${reason})`)
   job.controller.abort(new Error(reason))
   job.status = 'cancelled'
-  job.error = reason
+  job.error = errorWithLog(job, reason)
   return true
 }
 
@@ -122,6 +127,7 @@ export function describeJob(job) {
   const elapsed = ((job.finishedAt || Date.now()) - job.startedAt) / 1000
   lines.push(`[${job.id}] ${job.kind} ${job.status} ${elapsed.toFixed(1)}s ${job.progress.pct}% ${job.progress.phase}${job.progress.msg ? ' - ' + job.progress.msg : ''}`)
   if (job.projectDir) lines.push(`project: ${job.projectDir}`)
+  if (job.logFile) lines.push(`install log: ${job.logFile}`)
   for (const line of job.log.slice(-12)) lines.push(`  ${line}`)
   if (job.error) lines.push(`error: ${job.error}`)
   if (job.result) lines.push(`result: ${typeof job.result === 'string' ? job.result : JSON.stringify(job.result)}`)

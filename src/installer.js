@@ -1,14 +1,25 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { homedir } from 'node:os'
-import { download } from './download.js'
+import { StringDecoder } from 'node:string_decoder'
+import { download, verifyFile } from './download.js'
 import { FFMPEG_GYAN, FFMPEG_NPM, FFPROBE_NPM, PY_HUAWEI, PY_PYTHON, chooseSources, hfEndpoint, pypiIndexes } from './sources.js'
 import { ensureDirs, readState, writeState } from './paths.js'
 import { abortError, isAbortError, throwIfAborted } from './jobs.js'
+import {
+  RUNTIME_RECIPE,
+  buildPipAttempts,
+  buildTorchInstallArgs,
+  parseTorchPreference,
+  planTorchInstall,
+  recipeReceipt,
+  runtimeRecipeMismatches,
+  torchBuildMatches,
+  transformersInstallSpecs,
+} from './runtime-recipe.js'
 
-const PY_VERSION = '3.12.10'
-const TORCH_INDEX = 'https://download.pytorch.org/whl/cu128'
+const PY_VERSION = RUNTIME_RECIPE.python.version
 
 export const DEFAULT_MODEL = 'kotoba-tech/kotoba-whisper-v2.0'
 
@@ -58,8 +69,34 @@ export function run(command, args, options = {}) {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    const maxOutputChars = Math.max(1024, options.maxOutputChars || 256 * 1024)
+    const maxLineChars = 64 * 1024
     let stdout = ''
     let stderr = ''
+    const append = (current, text) => {
+      const next = current + text
+      return next.length > maxOutputChars ? next.slice(-maxOutputChars) : next
+    }
+    const lineReader = (emit) => {
+      let pending = ''
+      return {
+        push(text) {
+          pending += text
+          const parts = pending.split(/\r\n|\n|\r/)
+          pending = parts.pop() ?? ''
+          for (const part of parts) if (part.trim()) emit(part.trim())
+          if (pending.length > maxLineChars) pending = pending.slice(-maxLineChars)
+        },
+        flush() {
+          if (pending.trim()) emit(pending.trim())
+          pending = ''
+        },
+      }
+    }
+    const stdoutLines = lineReader((line) => options.onLine?.(line))
+    const stderrLines = lineReader((line) => options.onLine?.(line))
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
     let settled = false
     let aborted = false
     const cleanup = () => {
@@ -76,35 +113,47 @@ export function run(command, args, options = {}) {
       terminateTree(child)
     }
     child.stdout.on('data', (chunk) => {
-      const value = String(chunk)
-      stdout += value
-      if (options.onLine) for (const line of value.split(/\r?\n/)) if (line.trim()) options.onLine(line.trim())
+      const value = stdoutDecoder.write(chunk)
+      stdout = append(stdout, value)
+      stdoutLines.push(value)
     })
     child.stderr.on('data', (chunk) => {
-      const value = String(chunk)
-      stderr += value
-      if (options.onLine) for (const line of value.split(/\r?\n/)) if (line.trim()) options.onLine(line.trim())
-    })
-    child.on('error', (error) => {
-      finish(reject, aborted || (signal && signal.aborted) ? abortError(signal) : error)
+      const value = stderrDecoder.write(chunk)
+      stderr = append(stderr, value)
+      stderrLines.push(value)
     })
     child.on('close', (code, terminationSignal) => {
+      const stdoutTail = stdoutDecoder.end()
+      const stderrTail = stderrDecoder.end()
+      if (stdoutTail) {
+        stdout = append(stdout, stdoutTail)
+        stdoutLines.push(stdoutTail)
+      }
+      if (stderrTail) {
+        stderr = append(stderr, stderrTail)
+        stderrLines.push(stderrTail)
+      }
+      stdoutLines.flush()
+      stderrLines.flush()
       if (aborted || (signal && signal.aborted)) {
         finish(reject, abortError(signal))
         return
       }
       finish(resolve, { code: code ?? (terminationSignal ? 1 : 0), stdout, stderr, signal: terminationSignal || null })
     })
+    child.on('error', (error) => {
+      finish(reject, aborted || (signal && signal.aborted) ? abortError(signal) : error)
+    })
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
-async function downloadFirst(urls, dest, onProgress, signal) {
+async function downloadFirst(urls, dest, onProgress, signal, options = {}) {
   let lastError
   for (const url of urls) {
     throwIfAborted(signal)
     try {
-      return await download(url, dest, onProgress, signal)
+      return await download(url, dest, onProgress, signal, options)
     } catch (error) {
       if ((signal && signal.aborted) || isAbortError(error)) throw abortError(signal)
       lastError = error
@@ -297,232 +346,510 @@ export async function chooseExistingPython312(options = {}) {
 }
 
 /** Persist an adopted interpreter so later runs use the same Python deliberately. */
-export function persistPythonAdoption(L, executable) {
+export function persistPythonAdoption(L, executable, version) {
   const target = resolve(executable)
   const directory = dirname(target)
-  writeState(L, { overrides: { ...(readState(L).overrides || {}), python: directory } })
+  const patch = { overrides: { ...(readState(L).overrides || {}), python: directory } }
+  if (version) patch.pythonVersion = String(version)
+  writeState(L, patch)
   L.pythonExe = target
   return directory
+}
+
+function hostLabel(url) {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return String(url)
+  }
+}
+
+/** Ask nvidia-smi for at least one GPU name without modifying the machine. */
+function probeNvidiaGpu(signal) {
+  return new Promise((resolve) => {
+    let child
+    let output = ''
+    let finished = false
+    let timer
+    const onAbort = () => {
+      try {
+        child?.kill()
+      } catch {
+        // already gone
+      }
+      finish(false)
+    }
+    const finish = (available) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', onAbort)
+      resolve(available)
+    }
+    try {
+      child = spawn('nvidia-smi', ['--query-gpu=name', '--format=csv,noheader'], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch {
+      resolve(false)
+      return
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        // already gone
+      }
+      finish(false)
+    }, 5000)
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk)
+      if (output.length > 4096) output = output.slice(-4096)
+    })
+    child.on('error', () => finish(false))
+    child.on('close', (code) => finish(code === 0 && output.trim().length > 0))
+  })
+}
+
+async function runPipPhase(pythonExe, args, { signal, log, onSub, label, start, end, heartbeatMs = 5000 }) {
+  let fraction = start
+  let message = label
+  const started = Date.now()
+  onSub(start, label)
+  const heartbeat = setInterval(() => {
+    onSub(fraction, `${message} (${Math.round((Date.now() - started) / 1000)}s)`)
+  }, heartbeatMs)
+  heartbeat.unref?.()
+  try {
+    return await run(pythonExe, args, {
+      signal,
+      onLine: (line) => {
+        log(line)
+        const lower = line.toLowerCase()
+        let next
+        if (lower.startsWith('collecting ')) next = start + (end - start) * 0.1
+        else if (lower.startsWith('downloading ') || lower.startsWith('using cached ')) next = start + (end - start) * 0.35
+        else if (lower.startsWith('installing collected packages')) next = start + (end - start) * 0.7
+        else if (lower.startsWith('successfully installed')) next = start + (end - start) * 0.95
+        if (next !== undefined && next > fraction) fraction = next
+        message = line.replace(/\s+/g, ' ').trim().slice(0, 180) || message
+        onSub(fraction, message)
+      },
+    })
+  } finally {
+    clearInterval(heartbeat)
+  }
+}
+
+/** Open a persistent timestamped install log; a write failure never aborts an install. */
+export function createInstallLog(L) {
+  const attempted = join(L.logs, `install-${new Date().toISOString().replace(/[:.]/g, '-')}.log`)
+  let fd
+  try {
+    fd = openSync(attempted, 'a')
+  } catch {
+    fd = undefined
+  }
+  return {
+    file: fd === undefined ? '' : attempted,
+    attempted,
+    write(line) {
+      if (fd === undefined) return
+      try {
+        writeSync(fd, `[${new Date().toISOString()}] ${String(line)}\n`)
+      } catch {
+        // logging must not hide the install result
+      }
+    },
+    close() {
+      if (fd === undefined) return
+      try {
+        closeSync(fd)
+      } catch {
+        // the descriptor may already be closed
+      }
+    },
+  }
 }
 
 export async function installRuntime(L, options, job, signal) {
   throwIfAborted(signal)
   ensureDirs(L)
-  const log = (line) => job.note(line)
+  const installLog = createInstallLog(L)
+  job.logFile = installLog.file
+  const log = (line) => {
+    const text = String(line)
+    job.note(text)
+    installLog.write(text)
+  }
+  if (!installLog.file) job.note(`warning: could not open install log ${installLog.attempted}`)
 
-  job.note('== measuring download sources')
-  const sources = await chooseSources(L, log, { signal })
-  throwIfAborted(signal)
-  const pipIndex = pypiIndexes(sources)[0]
+  try {
+    const preference = parseTorchPreference(process.env)
+    log(`runtime recipe: CPython ${PY_VERSION}, torch ${RUNTIME_RECIPE.packages.torch.version}, transformers ${RUNTIME_RECIPE.packages.transformers.version}, numpy ${RUNTIME_RECIPE.packages.numpy.version}`)
+    let nvidiaAvailable = false
+    if (preference !== 'cpu') {
+      nvidiaAvailable = await probeNvidiaGpu(signal)
+      throwIfAborted(signal)
+    }
+    const torchPlan = planTorchInstall({ preference, nvidiaAvailable })
+    const torchLabel = torchPlan.backend === 'cuda' ? 'CUDA 12.8' : 'CPU'
+    log(`torch backend: ${torchLabel} (${torchPlan.reason})`)
+    if (torchPlan.warning) log(`warning: ${torchPlan.reason}`)
 
-  const steps = [
-    {
-      id: 'ffmpeg',
-      label: 'downloading static ffmpeg',
-      weight: 6,
-      async run(onSub) {
-        if (existsSync(L.ffmpeg) && existsSync(L.ffprobe)) return log('ffmpeg already present')
+    log('== measuring download sources')
+    const sources = await chooseSources(L, log, { signal })
+    throwIfAborted(signal)
+    const pipIndexes = pypiIndexes(sources)
 
-        // The speed probe chose the source; the other one stays as a fallback.
-        const fromNpm = async () => {
-          const wanted = [
-            { name: 'ffmpeg.exe', url: FFMPEG_NPM, dest: L.ffmpeg },
-            { name: 'ffprobe.exe', url: FFPROBE_NPM, dest: L.ffprobe },
-          ]
-          for (const item of wanted) {
-            if (existsSync(item.dest)) continue
-            const tgz = join(L.cache, basename(item.url))
-            await download(item.url, tgz, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${item.name} ${(received / 1048576).toFixed(1)} MB`), signal)
-            const unpack = join(L.cache, `unpack-${item.name}`)
+    const steps = [
+      {
+        id: 'ffmpeg',
+        label: 'downloading static ffmpeg',
+        weight: 6,
+        async run(onSub) {
+          if (existsSync(L.ffmpeg) && existsSync(L.ffprobe)) return log('ffmpeg already present')
+
+          // The speed probe chose the source; the other one stays as a fallback.
+          const fromNpm = async () => {
+            const wanted = [
+              { name: 'ffmpeg.exe', url: FFMPEG_NPM, dest: L.ffmpeg },
+              { name: 'ffprobe.exe', url: FFPROBE_NPM, dest: L.ffprobe },
+            ]
+            for (const item of wanted) {
+              if (existsSync(item.dest)) continue
+              const tgz = join(L.cache, basename(item.url))
+              await download(item.url, tgz, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${item.name} ${(received / 1048576).toFixed(1)} MB`), signal)
+              const unpack = join(L.cache, `unpack-${item.name}`)
+              rmSync(unpack, { recursive: true, force: true })
+              await extractArchive(tgz, unpack, signal)
+              const found = findFile(unpack, item.name)
+              if (!found) throw new Error(`${item.name} not found in ${basename(item.url)}`)
+              copyFileSync(found, item.dest)
+              rmSync(tgz, { force: true })
+              log(`${item.name} installed from the npm mirror`)
+            }
+          }
+
+          const fromGyan = async () => {
+            const zip = join(L.cache, 'ffmpeg.zip')
+            await download(FFMPEG_GYAN, zip, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${(received / 1048576).toFixed(1)} MB`), signal)
+            const unpack = join(L.cache, 'ffmpeg-unpack')
             rmSync(unpack, { recursive: true, force: true })
-            await extractArchive(tgz, unpack, signal)
-            const found = findFile(unpack, item.name)
-            if (!found) throw new Error(`${item.name} not found in ${basename(item.url)}`)
-            copyFileSync(found, item.dest)
-            rmSync(tgz, { force: true })
-            log(`${item.name} installed from the npm mirror`)
+            await extractArchive(zip, unpack, signal)
+            for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
+              const found = findFile(unpack, name)
+              if (!found) throw new Error(`${name} not found in ffmpeg archive`)
+              copyFileSync(found, join(L.bin, name))
+            }
+            rmSync(zip, { force: true })
+            log('ffmpeg installed from gyan.dev')
           }
-        }
 
-        const fromGyan = async () => {
-          const zip = join(L.cache, 'ffmpeg.zip')
-          await download(FFMPEG_GYAN, zip, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${(received / 1048576).toFixed(1)} MB`), signal)
-          const unpack = join(L.cache, 'ffmpeg-unpack')
-          rmSync(unpack, { recursive: true, force: true })
-          await extractArchive(zip, unpack, signal)
-          for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
-            const found = findFile(unpack, name)
-            if (!found) throw new Error(`${name} not found in ffmpeg archive`)
-            copyFileSync(found, join(L.bin, name))
+          const order = sources.ffmpeg === 'npm-mirror' ? [fromNpm, fromGyan] : [fromGyan, fromNpm]
+          let lastError
+          for (const attempt of order) {
+            try {
+              await attempt()
+              lastError = undefined
+              break
+            } catch (error) {
+              lastError = error
+              log(`ffmpeg source failed (${error.message}); trying the next one`)
+            }
           }
-          rmSync(zip, { force: true })
-          log('ffmpeg installed from gyan.dev')
-        }
-
-        const order = sources.ffmpeg === 'npm-mirror' ? [fromNpm, fromGyan] : [fromGyan, fromNpm]
-        let lastError
-        for (const attempt of order) {
-          try {
-            await attempt()
-            lastError = undefined
-            break
-          } catch (error) {
-            lastError = error
-            log(`ffmpeg source failed (${error.message}); trying the next one`)
-          }
-        }
-        if (lastError) throw lastError
-        onSub(1, 'ffmpeg ready')
+          if (lastError) throw lastError
+          onSub(1, 'ffmpeg ready')
+        },
       },
-    },
-    {
-      id: 'python',
-      label: `installing CPython ${PY_VERSION}`,
-      weight: 12,
+      {
+        id: 'python',
+        label: `installing CPython ${PY_VERSION}`,
+        weight: 12,
+        async run(onSub) {
+          if (existsSync(L.pythonExe)) return log('python already present')
+          const existing = await chooseExistingPython312({ signal })
+          if (existing.action === 'adopt') {
+            persistPythonAdoption(L, existing.executable, existing.version)
+            log(`using the existing per-user Python ${existing.version || ''} at ${existing.executable}`)
+            return
+          }
+          if (existing.action === 'fail') throw new Error(existing.message)
+          throwIfAborted(signal)
+          const pythonInstaller = RUNTIME_RECIPE.python.installer
+          const expected = { expectedSha256: pythonInstaller.sha256, expectedSize: pythonInstaller.size }
+          const installer = join(L.cache, pythonInstaller.file)
+          let verifiedCache = false
+          if (existsSync(installer)) {
+            try {
+              await verifyFile(installer, expected)
+              verifiedCache = true
+              log('cached Python installer verified')
+            } catch (error) {
+              log(`cached Python installer failed verification (${error.message}); redownloading`)
+              rmSync(installer, { force: true })
+            }
+          }
+          if (!verifiedCache) {
+            await downloadFirst(
+              [sources.python === 'huaweicloud' ? PY_HUAWEI : PY_PYTHON, sources.python === 'huaweicloud' ? PY_PYTHON : PY_HUAWEI],
+              installer,
+              (received, total) => onSub(total ? received / total : 0, `${(received / 1048576).toFixed(1)} MB`),
+              signal,
+              expected,
+            )
+          }
+          log('running the Python installer quietly (per-user, no PATH changes)')
+          const result = await run(installer, [
+            '/quiet',
+            'InstallAllUsers=0',
+            `TargetDir=${L.pythonDir}`,
+            'Include_pip=1',
+            'Include_launcher=0',
+            'Include_test=0',
+            'Include_doc=0',
+            'Include_tcltk=0',
+            'Include_dev=0',
+            'AssociateFiles=0',
+            'Shortcuts=0',
+            'PrependPath=0',
+            'SimpleInstall=1',
+          ], { onLine: log, signal })
+          if (result.code !== 0 && result.code !== 3010) {
+            throw new Error(`python installer exited with ${result.code}: ${(result.stderr || result.stdout).slice(-400)}`)
+          }
+          for (let attempt = 0; attempt < 30 && !existsSync(L.pythonExe); attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+          if (!existsSync(L.pythonExe)) throw new Error(`python.exe missing after install at ${L.pythonExe}`)
+          const probe = await run(L.pythonExe, ['-c', 'import sys;print(sys.version.split()[0])'], { signal })
+          const pythonVersion = probe.stdout.trim() || PY_VERSION
+          writeState(L, { pythonVersion })
+          log(`python ${pythonVersion} ready`)
+        },
+      },
+      {
+        id: 'venv',
+        label: 'creating virtual environment',
+        weight: 4,
+        async run(onSub) {
+          if (existsSync(L.venvPython)) return log('venv already present')
+          onSub(0.15, 'creating virtual environment')
+          const result = await run(L.pythonExe, ['-m', 'venv', L.venv], { onLine: log, signal })
+          if (result.code !== 0) throw new Error(`venv creation failed: ${result.stderr.slice(-400)}`)
+          onSub(1, 'virtual environment ready')
+          log('venv created')
+        },
+      },
+    ]
+
+    const torchVersion = RUNTIME_RECIPE.packages.torch.version
+    steps.push({
+      id: 'torch',
+      label: `installing PyTorch ${torchVersion} (${torchLabel})`,
+      weight: 55,
       async run(onSub) {
-        if (existsSync(L.pythonExe)) return log('python already present')
-        const existing = await chooseExistingPython312({ signal })
-        if (existing.action === 'adopt') {
-          persistPythonAdoption(L, existing.executable)
-          log(`using the existing per-user Python ${existing.version || ''} at ${existing.executable}`)
+        onSub(0.02, 'checking the installed PyTorch build')
+        const torchProbeCode = 'import json,torch;print(json.dumps({"version":torch.__version__,"cuda":torch.version.cuda or ""}))'
+        const probe = await run(L.venvPython, ['-c', torchProbeCode], { signal })
+        let installed
+        if (probe.code === 0) {
+          try {
+            installed = JSON.parse(probe.stdout.trim().split(/\r?\n/).filter(Boolean).pop())
+          } catch {
+            installed = undefined
+          }
+        }
+        if (probe.code === 0 && torchBuildMatches(installed, torchPlan.backend)) {
+          log(`PyTorch ${installed.version} (${torchLabel}) already matches the recipe`)
+          onSub(0.04, 'PyTorch already matches the recipe')
           return
         }
-        if (existing.action === 'fail') throw new Error(existing.message)
-        throwIfAborted(signal)
-        const installer = join(L.cache, `python-${PY_VERSION}-amd64.exe`)
-        if (!existsSync(installer)) {
-          await downloadFirst([sources.python === 'huaweicloud' ? PY_HUAWEI : PY_PYTHON, sources.python === 'huaweicloud' ? PY_PYTHON : PY_HUAWEI], installer, (received, total) => onSub(total ? received / total : 0, `${(received / 1048576).toFixed(1)} MB`), signal)
+        if (probe.code === 0) log(`existing PyTorch build ${installed?.version || ''} does not match the recipe; reinstalling`)
+        else log('PyTorch import probe failed; forcing a clean reinstall of the pinned wheel')
+
+        // Dependencies may come from either PyPI mirror. Torch itself only comes
+        // from its fixed CUDA or CPU wheel index.
+        const dependencyAttempts = buildPipAttempts(RUNTIME_RECIPE.torchDependencies, pipIndexes)
+        let dependencies
+        for (let index = 0; index < dependencyAttempts.length; index += 1) {
+          const attempt = dependencyAttempts[index]
+          const start = 0.08 + 0.14 * (index / dependencyAttempts.length)
+          const end = 0.08 + 0.14 * ((index + 1) / dependencyAttempts.length)
+          dependencies = await runPipPhase(L.venvPython, attempt.args, {
+            signal,
+            log,
+            onSub,
+            label: `installing torch dependencies from ${hostLabel(attempt.index)} (${index + 1}/${dependencyAttempts.length})`,
+            start,
+            end,
+          })
+          if (dependencies.code === 0) break
+          log(`pip dependency install failed from ${hostLabel(attempt.index)} (exit ${dependencies.code}); trying the alternate index`)
         }
-        log('running the Python installer quietly (per-user, no PATH changes)')
-        const result = await run(installer, [
-          '/quiet',
-          'InstallAllUsers=0',
-          `TargetDir=${L.pythonDir}`,
-          'Include_pip=1',
-          'Include_launcher=0',
-          'Include_test=0',
-          'Include_doc=0',
-          'Include_tcltk=0',
-          'Include_dev=0',
-          'AssociateFiles=0',
-          'Shortcuts=0',
-          'PrependPath=0',
-          'SimpleInstall=1',
-        ], { onLine: log, signal })
-        if (result.code !== 0 && result.code !== 3010) {
-          throw new Error(`python installer exited with ${result.code}: ${(result.stderr || result.stdout).slice(-400)}`)
+        if (!dependencies || dependencies.code !== 0) {
+          throw new Error(`torch dependency install failed: ${(dependencies?.stderr || dependencies?.stdout || '').slice(-600)}`)
         }
-        for (let attempt = 0; attempt < 30 && !existsSync(L.pythonExe); attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
-        if (!existsSync(L.pythonExe)) throw new Error(`python.exe missing after install at ${L.pythonExe}`)
-        const probe = await run(L.pythonExe, ['-c', 'import sys;print(sys.version.split()[0])'])
-        log(`python ${probe.stdout.trim()} ready`)
+        onSub(0.23, 'torch dependencies ready')
+
+        const torchResult = await runPipPhase(L.venvPython, buildTorchInstallArgs(torchPlan.backend, { force: true }), {
+          signal,
+          log,
+          onSub,
+          label: `installing PyTorch ${torchVersion} (${torchLabel}) from ${hostLabel(torchPlan.index)}`,
+          start: 0.25,
+          end: 0.72,
+        })
+        if (torchResult.code !== 0) throw new Error(`torch install failed: ${(torchResult.stderr || torchResult.stdout).slice(-600)}`)
+        onSub(0.78, `PyTorch ${torchVersion} installed`)
+        log(`PyTorch ${torchVersion} (${torchLabel}) installed from ${hostLabel(torchPlan.index)}`)
       },
-    },
-    {
-      id: 'venv',
-      label: 'creating virtual environment',
-      weight: 4,
-      async run() {
-        if (existsSync(L.venvPython)) return log('venv already present')
-        const result = await run(L.pythonExe, ['-m', 'venv', L.venv], { onLine: log, signal })
-        if (result.code !== 0) throw new Error(`venv creation failed: ${result.stderr.slice(-400)}`)
-        log('venv created')
-      },
-    },
-  ]
-
-  steps.push({
-    id: 'torch',
-    label: 'installing PyTorch (CUDA 12.8)',
-    weight: 55,
-    async run(onSub) {
-      const probe = await run(L.venvPython, ['-c', 'import torch;print(torch.version.cuda or "")'], { signal })
-      const hasCudaBuild = probe.code === 0 && probe.stdout.trim().startsWith('12')
-      if (hasCudaBuild) return log(`torch already installed (CUDA ${probe.stdout.trim()})`)
-      if (probe.code === 0) {
-        log('an existing torch build without CUDA was found; replacing it')
-        await run(L.venvPython, ['-m', 'pip', 'uninstall', '-y', 'torch'], { onLine: log, signal })
-      }
-
-      // torch's dependencies come from the package mirror; torch itself must come
-      // from the CUDA index and nowhere else, or pip prefers the newer CPU wheel.
-      const deps = await run(
-        L.venvPython,
-        ['-m', 'pip', 'install', '--disable-pip-version-check', '--index-url', pipIndex,
-          'filelock', 'typing-extensions', 'setuptools', 'sympy', 'networkx', 'jinja2', 'fsspec'],
-        { onLine: (line) => { log(line); onSub(0.2, 'installing torch dependencies') }, signal },
-      )
-      if (deps.code !== 0) throw new Error(`torch dependency install failed: ${deps.stderr.slice(-600)}`)
-
-      const result = await run(
-        L.venvPython,
-        ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-deps', 'torch', '--index-url', TORCH_INDEX],
-        { onLine: (line) => { log(line); onSub(0.5, 'downloading the CUDA build') }, signal },
-      )
-      if (result.code !== 0) throw new Error(`torch install failed: ${result.stderr.slice(-600)}`)
-      log('torch (CUDA 12.8) installed')
-    },
-    })
-    steps.push({
-    id: 'transformers',
-    label: 'installing transformers',
-    weight: 10,
-    async run(onSub) {
-      const result = await run(
-        L.venvPython,
-        ['-m', 'pip', 'install', '--disable-pip-version-check', 'transformers', 'numpy', '--index-url', pipIndex],
-        { onLine: (line) => { log(line); onSub(0.5, 'resolving packages') }, signal },
-      )
-      if (result.code !== 0) throw new Error(`transformers install failed: ${result.stderr.slice(-600)}`)
-      log('transformers installed')
-    },
     })
 
-  steps.push({
-    id: 'verify',
-    label: 'verifying CUDA',
-    weight: 5,
-    async run() {
-      const code = 'import json,torch;info={"torch":torch.__version__,"cuda":torch.cuda.is_available()};info["device"]=torch.cuda.get_device_name(0) if info["cuda"] else None;print(json.dumps(info))'
-      const probe = await run(L.venvPython, ['-c', code], { signal })
-      if (probe.code !== 0) throw new Error(`torch probe failed: ${probe.stderr.slice(-400)}`)
-      log(`probe: ${probe.stdout.trim()}`)
-      writeState(L, { backend: 'torch', torchProbe: probe.stdout.trim(), installedAt: new Date().toISOString() })
-      if (!probe.stdout.includes('true')) log('warning: CUDA not available, transcription will run on CPU')
-    },
-  })
-
-  if (options.withModel) {
+    const transformersVersion = RUNTIME_RECIPE.packages.transformers.version
+    const numpyVersion = RUNTIME_RECIPE.packages.numpy.version
     steps.push({
-      id: 'model',
-      label: `downloading ${options.model || DEFAULT_MODEL}`,
-      weight: 12,
+      id: 'transformers',
+      label: `installing transformers ${transformersVersion} and numpy ${numpyVersion}`,
+      weight: 10,
       async run(onSub) {
-        onSub(0.1, 'fetching model files')
-        const script = [
-          'from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq',
-          `AutoProcessor.from_pretrained(${JSON.stringify(options.model || DEFAULT_MODEL)})`,
-          `AutoModelForSpeechSeq2Seq.from_pretrained(${JSON.stringify(options.model || DEFAULT_MODEL)})`,
-          'print("model ready")',
-        ].join('\n')
-        const result = await run(L.venvPython, ['-c', script], { env: hfEnv(L), onLine: log, signal })
-        if (result.code !== 0) throw new Error(`model download failed: ${result.stderr.slice(-600)}`)
-        log('model ready')
+        const packageAttempts = buildPipAttempts(transformersInstallSpecs(), pipIndexes)
+        let result
+        for (let index = 0; index < packageAttempts.length; index += 1) {
+          const attempt = packageAttempts[index]
+          const start = 0.05 + 0.85 * (index / packageAttempts.length)
+          const end = 0.05 + 0.85 * ((index + 1) / packageAttempts.length)
+          result = await runPipPhase(L.venvPython, attempt.args, {
+            signal,
+            log,
+            onSub,
+            label: `installing transformers ${transformersVersion} + numpy ${numpyVersion} from ${hostLabel(attempt.index)} (${index + 1}/${packageAttempts.length})`,
+            start,
+            end,
+          })
+          if (result.code === 0) break
+          log(`pip package install failed from ${hostLabel(attempt.index)} (exit ${result.code}); trying the alternate index`)
+        }
+        if (!result || result.code !== 0) {
+          throw new Error(`transformers install failed: ${(result?.stderr || result?.stdout || '').slice(-600)}`)
+        }
+        onSub(1, `transformers ${transformersVersion} and numpy ${numpyVersion} installed`)
+        log(`transformers ${transformersVersion} and numpy ${numpyVersion} installed`)
       },
     })
-  }
 
-  for (const step of withWeights(steps, job)) {
-    throwIfAborted(signal)
-    job.note(`== ${step.id}: ${step.label}`)
-    await step.run()
-    throwIfAborted(signal)
-  }
+    steps.push({
+      id: 'verify',
+      label: 'verifying pinned runtime recipe',
+      weight: 5,
+      async run(onSub) {
+      onSub(0.1, 'loading torch, transformers and numpy')
+      const code = [
+        'import json, numpy, sys, torch, transformers',
+        'available = bool(torch.cuda.is_available())',
+        'info = {',
+        '  "python": ".".join(map(str, sys.version_info[:3])),',
+        '  "torch": torch.__version__,',
+          '  "cuda": torch.version.cuda or "",',
+          '  "cuda_available": available,',
+          '  "device": torch.cuda.get_device_name(0) if available else None,',
+          '  "transformers": transformers.__version__,',
+          '  "numpy": numpy.__version__,',
+          '}',
+          'print(json.dumps(info))',
+        ].join('\n')
+        const probe = await run(L.venvPython, ['-c', code], { signal })
+        if (probe.code !== 0) throw new Error(`runtime verification probe failed: ${(probe.stderr || probe.stdout).slice(-400)}`)
+        let info
+        try {
+          info = JSON.parse(probe.stdout.trim().split(/\r?\n/).filter(Boolean).pop())
+        } catch {
+          throw new Error(`runtime verification probe returned invalid JSON: ${probe.stdout.slice(-300)}`)
+        }
+      const problems = runtimeRecipeMismatches(info, torchPlan.backend)
+      if (problems.length > 0) throw new Error(`runtime verification failed: ${problems.join('; ')}`)
+      if (!/^3\.12\.\d+$/.test(info.python || '')) {
+        throw new Error(`runtime verification failed: expected CPython 3.12.x, found ${info.python || 'unknown'}`)
+      }
+      if (torchPlan.backend === 'cuda' && !info.cuda_available) {
+          throw new Error('CUDA PyTorch is installed but CUDA is not available; update the NVIDIA driver or set DSH_SUBTITLE_TORCH=cpu')
+        }
+      const pythonVersion = info.python || readState(L).pythonVersion || PY_VERSION
+        const receipt = recipeReceipt(torchPlan.backend, RUNTIME_RECIPE, pythonVersion)
+        const device = info.cuda_available ? (info.device || 'cuda') : 'cpu'
+        log(`probe: ${probe.stdout.trim()}`)
+        writeState(L, {
+          backend: 'torch',
+          torchProbe: probe.stdout.trim(),
+        torchBackend: torchPlan.backend,
+        device,
+        pythonVersion,
+        recipe: receipt,
+          verifiedAt: new Date().toISOString(),
+        })
+        onSub(1, `verified ${device}`)
+        log(`verified runtime recipe on ${device}`)
+      },
+    })
 
-  writeState(L, { installedAt: new Date().toISOString(), backend: 'torch' })
-  return `runtime ready at ${L.root}`
+    if (options.withModel) {
+      steps.push({
+        id: 'model',
+        label: `downloading ${options.model || DEFAULT_MODEL}`,
+        weight: 12,
+        async run(onSub) {
+          onSub(0.1, 'fetching model files')
+          const script = [
+            'from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq',
+            `AutoProcessor.from_pretrained(${JSON.stringify(options.model || DEFAULT_MODEL)})`,
+            `AutoModelForSpeechSeq2Seq.from_pretrained(${JSON.stringify(options.model || DEFAULT_MODEL)})`,
+            'print("model ready")',
+          ].join('\n')
+          const result = await run(L.venvPython, ['-c', script], { env: hfEnv(L), onLine: log, signal })
+          if (result.code !== 0) throw new Error(`model download failed: ${result.stderr.slice(-600)}`)
+          log('model ready')
+        },
+      })
+    }
+
+    for (const step of withWeights(steps, job)) {
+      throwIfAborted(signal)
+      log(`== ${step.id}: ${step.label}`)
+      await step.run()
+      throwIfAborted(signal)
+    }
+
+    const verifiedState = readState(L)
+    const installedAt = new Date().toISOString()
+    const device = verifiedState.device || (torchPlan.backend === 'cuda' ? 'cuda' : 'cpu')
+    const pythonVersion = verifiedState.pythonVersion || PY_VERSION
+    writeState(L, {
+      installedAt,
+      backend: 'torch',
+      torchBackend: torchPlan.backend,
+      device,
+      recipe: recipeReceipt(torchPlan.backend, RUNTIME_RECIPE, pythonVersion),
+      lastInstall: { status: 'done', at: installedAt, logFile: job.logFile || null },
+    })
+    log(`runtime ready at ${L.root}`)
+    return installLog.file ? `runtime ready at ${L.root}\nlog: ${installLog.file}` : `runtime ready at ${L.root}`
+  } catch (error) {
+    const message = String((error && error.message) || error)
+    const status = signal && signal.aborted ? 'cancelled' : 'failed'
+    log(`INSTALL ${status.toUpperCase()}: ${message}`)
+    try {
+      writeState(L, {
+        lastInstall: { status, at: new Date().toISOString(), error: message, logFile: job.logFile || null },
+      })
+    } catch {
+      // the state file may be the same filesystem problem that failed the install
+    }
+    throw error
+  } finally {
+    installLog.close()
+  }
 }
 
 export function hfEnv(L) {

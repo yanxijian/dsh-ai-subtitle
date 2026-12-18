@@ -1,12 +1,14 @@
 import { readState, writeState } from './paths.js'
 import { abortError, throwIfAborted } from './jobs.js'
+import { RUNTIME_RECIPE } from './runtime-recipe.js'
 
 export const FFMPEG_NPM = 'https://registry.npmmirror.com/@ffmpeg-installer/win32-x64/-/win32-x64-4.1.0.tgz'
 export const FFPROBE_NPM = 'https://registry.npmmirror.com/@ffprobe-installer/win32-x64/-/win32-x64-4.1.0.tgz'
 export const FFMPEG_GYAN = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
 
-export const PY_HUAWEI = 'https://mirrors.huaweicloud.com/python/3.12.10/python-3.12.10-amd64.exe'
-export const PY_PYTHON = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+const PY_VERSION = RUNTIME_RECIPE.python.version
+export const PY_HUAWEI = `https://mirrors.huaweicloud.com/python/${PY_VERSION}/python-${PY_VERSION}-amd64.exe`
+export const PY_PYTHON = `https://www.python.org/ftp/python/${PY_VERSION}/python-${PY_VERSION}-amd64.exe`
 
 export const PYPI_TUNA = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 export const PYPI_OFFICIAL = 'https://pypi.org/simple'

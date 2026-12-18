@@ -1,6 +1,7 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { writeJsonAtomic } from './atomic.js'
 import { DEFAULT_MODEL, hfEnv, installRuntime, run } from './installer.js'
 import { defaultProjectsDir, ensureDirs, layout, packageDir, readState, resolveDefaultRoot, writePointer, writeState } from './paths.js'
 import { transcribeMessage } from './messages.js'
@@ -101,6 +102,39 @@ function slugify(text) {
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'project'
+}
+
+/**
+ * Find the newest unfinished project for the same media whose worker left a
+ * checkpoint. The worker validates the checkpoint signature itself; the
+ * source.json sidecar prevents resuming a different file with the same name.
+ */
+export function findResumableProject(projectsRoot, media) {
+  if (!projectsRoot || !existsSync(projectsRoot)) return ''
+  const source = resolve(media)
+  const samePath = (left, right) => {
+    const a = resolve(left)
+    const b = resolve(right)
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  }
+  const prefix = slugify(basename(source)) + '-'
+  let best = ''
+  for (const name of readdirSync(projectsRoot)) {
+    if (!name.startsWith(prefix)) continue
+    const dir = join(projectsRoot, name)
+    try {
+      if (!statSync(dir).isDirectory()) continue
+      if (existsSync(join(dir, 'asr.json'))) continue
+      if (!existsSync(join(dir, 'audio.wav'))) continue
+      if (!existsSync(join(dir, 'asr.json.checkpoint.json'))) continue
+      const sidecar = JSON.parse(readFileSync(join(dir, 'source.json'), 'utf8'))
+      if (typeof sidecar.media !== 'string' || !samePath(sidecar.media, source)) continue
+      if (!best || name > best) best = name
+    } catch {
+      // a half-created or unrelated folder is not a resume candidate
+    }
+  }
+  return best ? join(projectsRoot, best) : ''
 }
 
 function secondsToClock(value) {
@@ -278,6 +312,11 @@ export class Runtime {
     }
     if (state.installedAt) lines.push(`installed at: ${state.installedAt}`)
     if (state.torchProbe) lines.push(`torch probe: ${state.torchProbe}`)
+    if (state.torchBackend || state.device) lines.push(`torch backend: ${state.torchBackend || 'unknown'} (${state.device || 'unknown device'})`)
+    if (state.recipe) {
+      const { python, torch, transformers, numpy } = state.recipe
+      lines.push(`recipe: CPython ${python?.version || '?'}, torch ${torch?.version || '?'} ${torch?.backend || ''}, transformers ${transformers || '?'}, numpy ${numpy || '?'}`)
+    }
     if (state.lastProject) lines.push(`last project: ${state.lastProject}`)
     return lines.join('\n')
   }
@@ -408,25 +447,35 @@ export class Runtime {
 
   transcribe({ media, model, language = 'ja', device = 'cuda' }) {
     const L = this.L
-    if (!existsSync(media)) throw new Error(`media not found: ${media}`)
+    const mediaPath = resolve(media)
+    if (!existsSync(mediaPath)) throw new Error(`media not found: ${mediaPath}`)
     if (!this.ready()) throw new Error(`runtime is not installed yet; run subtitle_install for ${L.root} first`)
-    const projectDir = join(L.projects, `${slugify(basename(media))}-${STAMP()}`)
-    mkdirSync(projectDir, { recursive: true })
+    const resumed = findResumableProject(L.projects, mediaPath)
+    const projectDir = resumed || join(L.projects, `${slugify(basename(mediaPath))}-${STAMP()}`)
+    if (!resumed) {
+      mkdirSync(projectDir, { recursive: true })
+      writeJsonAtomic(join(projectDir, 'source.json'), { media: mediaPath, createdAt: new Date().toISOString() }, { indent: 2, backups: 0 })
+    }
 
     return startJob('transcribe', basename(media), async (job) => {
       const wav = join(projectDir, 'audio.wav')
       const asrPath = join(projectDir, 'asr.json')
+      if (resumed) job.note('resuming an unfinished transcription from its checkpoint')
 
       job.report(2, 'probe', transcribeMessage('reading duration'))
-      const probe = await run(L.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', media], { signal: job.signal })
+      const probe = await run(L.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mediaPath], { signal: job.signal })
       const duration = Number((probe.stdout || '0').trim()) || 0
       job.note(`duration ${secondsToClock(duration)}`)
 
-      job.report(4, 'audio', transcribeMessage('extracting 16 kHz mono wav'))
+      if (resumed && existsSync(wav) && statSync(wav).size > 44) {
+        job.report(20, 'audio', transcribeMessage('reusing the extracted audio'))
+        job.note('reusing previously extracted 16 kHz audio')
+      } else {
+        job.report(4, 'audio', transcribeMessage('extracting 16 kHz mono wav'))
       let lastPct = 4
       const ffmpeg = await run(
         L.ffmpeg,
-        ['-hide_banner', '-y', '-i', media, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav],
+        ['-hide_banner', '-y', '-i', mediaPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav],
         {
           signal: job.signal,
           onLine: (line) => {
@@ -443,6 +492,7 @@ export class Runtime {
         },
       )
       if (ffmpeg.code !== 0) throw new Error(`ffmpeg failed: ${ffmpeg.stderr.slice(-500)}`)
+      }
 
       job.report(21, 'asr', transcribeMessage('loading model'))
       const worker = join(packageDir(), 'python', 'worker.py')
@@ -481,10 +531,10 @@ export class Runtime {
       job.report(95, 'post', transcribeMessage('reading fragments'))
       const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
       const fragments = asr.fragments || []
-      writeFileSync(
+      writeJsonAtomic(
         join(projectDir, 'meta.json'),
-        JSON.stringify({ media, duration, model: asr.model, device: asr.device, createdAt: new Date().toISOString() }, null, 2),
-        'utf8',
+        { media: mediaPath, duration, model: asr.model, device: asr.device, createdAt: new Date().toISOString() },
+        { indent: 2, backups: 1 },
       )
       writeState(L, { lastProject: relative(L.root, projectDir) })
       job.report(100, 'done', '')
