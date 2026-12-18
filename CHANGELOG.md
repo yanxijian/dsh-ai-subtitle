@@ -42,6 +42,21 @@ the reasoning is the part that does not survive in the code.
 - The worker retries a failed CUDA transcription region once on CPU, fails the
   job on incomplete or empty transcription instead of reporting success, and
   uses a quieter-tail energy floor that handles dense speech with short gaps.
+- Project edits now carry a cue revision: a stale save or import is rejected
+  with `CUES_CHANGED`, automatic translation refuses a batch whose cues changed
+  while the model was running, and smart split checks the revision before its
+  final write. Concurrent batches of one translation job keep independent,
+  valid snapshots.
+- Project writes go through temp-file + fsync + rename with rotating backups.
+  Cue imports are parsed and validated before replacing `cues.json`; route,
+  hints, feedback, glossary, library, registry and state JSON use the same
+  atomic writer.
+- Moving the projects directory into its own subtree or into an ancestor is
+  rejected before creating or moving anything.
+- The panel guards project responses with generation tokens, prevents
+  double-submit actions, keeps long-running jobs attached across transient
+  poll failures, keeps the runtime-directory input as a draft until committed,
+  and restores the saved per-project model route.
 
 ## [0.4.3] - 2026-12-06
 

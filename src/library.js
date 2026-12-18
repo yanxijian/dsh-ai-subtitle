@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 
 /**
  * A shared term library that lives next to the projects directory. Version 2
@@ -82,24 +83,20 @@ function readLibraryFile(file) {
 }
 
 function writeLibraryFile(file, library) {
-  writeFileSync(
+  writeJsonAtomic(
     file,
-    JSON.stringify(
-      {
-        version: 2,
-        sets: library.sets.map((set) => ({
-          id: set.id,
-          title: set.title,
-          default: set.default === true,
-          terms: set.terms,
-          corrections: set.corrections || [],
-          hints: set.hints,
-        })),
-      },
-      null,
-      1,
-    ) + '\n',
-    'utf8',
+    {
+      version: 2,
+      sets: library.sets.map((set) => ({
+        id: set.id,
+        title: set.title,
+        default: set.default === true,
+        terms: set.terms,
+        corrections: set.corrections || [],
+        hints: set.hints,
+      })),
+    },
+    { indent: 1, backups: 1 },
   )
   return file
 }

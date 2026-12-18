@@ -1,7 +1,8 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
+import { writeJsonAtomic, writeTextAtomic } from './atomic.js'
 import { cancelJob, getJob, listJobs, describeJob, removeFinishedJobs, removeJob, startJob } from './jobs.js'
 import { DEFAULT_MODEL } from './installer.js'
 import { buildRows, cueStats, deriveCueTimes, describeCoverageErrors, mergeShortCues, splitLongCues, toSrt, trimQuietCues, validateCues } from './cues.js'
@@ -20,6 +21,7 @@ import { loadHints, saveHints } from './hints.js'
 import { addSetTerm, createSet, deleteSet, effectiveSetIds, loadLibrary, loadLibraryAtRoot, removeSetHint, removeSetTerm, renameSet, saveSetHint, selectedHints, setDefault, updateSetTerm } from './library.js'
 
 import { fetchGlossaryText, fromCsv, glossaryPath, loadGlossary, mergeGlossary, saveGlossary, toCsv } from './glossary.js'
+import { cuesFingerprint } from './revisions.js'
 
 const PREFIX = '/dsh-ai-subtitle/api'
 
@@ -309,6 +311,7 @@ function projectDetail(dir, limit = 300) {
       stats: null,
       rows: [],
       cueList: [],
+      revision: null,
       review: reviewProgress(asr.fragments, []),
       errors: ['还没有字幕内容'],
     }
@@ -353,6 +356,7 @@ function projectDetail(dir, limit = 300) {
     stats,
     rows,
     cueList,
+    revision: cuesFingerprint(cues),
     review: reviewProgress(asr.fragments, cues),
     // A project that is still being translated ends early by design; only a gap
     // inside what has been written is a real problem worth flagging here.
@@ -484,7 +488,14 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const target = String(payload.dir || '').trim()
         if (!target || !isAbsolute(target)) return send(response, { error: '需要绝对路径' }, 400)
         const next = resolve(target)
-        const previous = projectRoot
+        const previous = resolve(projectRoot)
+        if (payload.move && next !== previous) {
+          const nested = relative(previous, next)
+          const ancestor = relative(next, previous)
+          const inside = (value) => value !== '' && !value.startsWith('..') && !isAbsolute(value)
+          if (inside(nested)) return send(response, { error: '目标目录不能位于当前项目目录内' }, 400)
+          if (inside(ancestor)) return send(response, { error: '目标目录不能包含当前项目目录' }, 400)
+        }
         try {
           mkdirSync(next, { recursive: true })
           writeFileSync(join(next, '.write-test'), 'ok', 'utf8')
@@ -601,6 +612,10 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
 
       if (method === 'GET' && path === '/llm/route') {
         try {
+          const requestedDir = url.searchParams.get('dir')
+          if (requestedDir && !inside(requestedDir)) {
+            return send(response, { error: 'outside the project root' }, 400)
+          }
           const scoped = llm()
           const providers = scoped.llm.listProviders()
           const catalog = []
@@ -618,6 +633,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             active = await resolveRoute(scoped, {
               provider: url.searchParams.get('provider') || undefined,
               model: url.searchParams.get('model') || undefined,
+              projectDir: requestedDir ? resolve(requestedDir) : undefined,
             })
           } catch {
             active = null
@@ -762,7 +778,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const glossary = loadGlossary(glossaryPath(projectDir))
         const csv = toCsv(glossary)
         const out = join(projectDir, 'glossary.csv')
-        writeFileSync(out, csv, 'utf8')
+        writeTextAtomic(out, csv, { backups: 1 })
         return send(response, { ok: true, path: out, csv })
       }
 
@@ -897,14 +913,37 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!inside(body.dir)) return send(response, { error: 'outside the project root' }, 400)
         const source = resolve(body.from)
         if (!existsSync(source)) return send(response, { error: `cue file not found: ${source}` }, 400)
-        const target = join(resolve(body.dir), 'cues.json')
-        copyFileSync(source, target)
-        return send(response, { ok: true, target })
+        const dir = resolve(body.dir)
+        const target = join(dir, 'cues.json')
+        let incoming
+        try {
+          incoming = JSON.parse(readFileSync(source, 'utf8'))
+        } catch (error) {
+          return send(response, { error: `字幕文件不是有效的 JSON：${String(error.message || error)}` }, 400)
+        }
+        if (!Array.isArray(incoming)) return send(response, { error: '字幕文件必须是 cue 数组' }, 400)
+        const asr = readJsonFile(join(dir, 'asr.json'))
+        if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
+        const check = validateCues(incoming, asr.fragments.length, { requireFull: false })
+        if (!check.ok) {
+          return send(response, { error: '导入的字幕内容校验失败', details: describeCoverageErrors(check.errors) }, 400)
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'baseRevision')) {
+          const current = readJsonFile(target)
+          const currentRevision = Array.isArray(current) ? cuesFingerprint(current) : null
+          if (currentRevision !== body.baseRevision) {
+            return send(response, { error: '字幕已被其他操作修改，请重新打开项目后再导入', code: 'CUES_CHANGED' }, 409)
+          }
+        }
+        writeJsonAtomic(target, incoming, { indent: 1, backups: 3 })
+        return send(response, { ok: true, target, count: incoming.length, revision: cuesFingerprint(incoming) })
       }
 
       if (method === 'POST' && path === '/save-cues') {
         if (!body.dir || !Array.isArray(body.cues)) return send(response, { error: 'dir and cues are required' }, 400)
         if (!inside(body.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(body.dir)
+        const target = join(dir, 'cues.json')
         const clean = body.cues.map((cue) => {
           const out = { from: Number(cue.from), to: Number(cue.to), jp: String(cue.jp ?? ''), zh: String(cue.zh ?? '') }
           if (cue.skip === true) out.skip = true
@@ -917,9 +956,22 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
           }
           return out
         })
-        const target = join(resolve(body.dir), 'cues.json')
-        writeFileSync(target, JSON.stringify(clean, null, 1), 'utf8')
-        return send(response, { ok: true, count: clean.length })
+        const asr = readJsonFile(join(dir, 'asr.json'))
+        if (asr && Array.isArray(asr.fragments)) {
+          const check = validateCues(clean, asr.fragments.length, { requireFull: false })
+          if (!check.ok) {
+            return send(response, { error: '保存的字幕内容校验失败', details: describeCoverageErrors(check.errors) }, 400)
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'baseRevision')) {
+          const current = readJsonFile(target)
+          const currentRevision = Array.isArray(current) ? cuesFingerprint(current) : null
+          if (currentRevision !== body.baseRevision) {
+            return send(response, { error: '字幕已被其他操作修改，请重新打开项目后再保存', code: 'CUES_CHANGED' }, 409)
+          }
+        }
+        writeJsonAtomic(target, clean, { indent: 1, backups: 3 })
+        return send(response, { ok: true, count: clean.length, revision: cuesFingerprint(clean) })
       }
 
       if (method === 'POST' && path === '/review/merge') {
@@ -938,8 +990,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!check.ok) {
           return send(response, { error: '合并后字幕不连续', details: describeCoverageErrors(check.errors) }, 400)
         }
-        copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
-        writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        writeJsonAtomic(join(dir, 'cues.json'), result.cues, { indent: 1, backups: 3 })
         return send(response, { ok: true, before: cues.length, after: result.cues.length, merged: result.merged, trimmed: trimmed.trimmed })
       }
 
@@ -957,8 +1008,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!check.ok) {
           return send(response, { error: '拆分后字幕不连续', details: describeCoverageErrors(check.errors) }, 400)
         }
-        copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
-        writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        writeJsonAtomic(join(dir, 'cues.json'), result.cues, { indent: 1, backups: 3 })
         return send(response, { ok: true, before: cues.length, after: result.cues.length, split: result.split })
       }
 
@@ -972,6 +1022,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
         if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
         const job = startJob('resplit', `智能拆分 ${basename(dir)}`, async (current) => {
+          const baseRevision = cuesFingerprint(cues)
           const route = await resolveRoute(llm(), { provider: payload.provider, model: payload.model, projectDir: dir })
           const result = await resplitAll(llm(), cues, asr.fragments, {
             route,
@@ -981,9 +1032,12 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
           if (current.signal.aborted) throw new Error('已取消')
           const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
           if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
-          copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
-          writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
-          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError }
+          const latest = readJsonFile(join(dir, 'cues.json'))
+          if (!Array.isArray(latest) || cuesFingerprint(latest) !== baseRevision) {
+            throw new Error('字幕在处理期间已被修改，已取消写回；请重新打开项目后再试')
+          }
+          writeJsonAtomic(join(dir, 'cues.json'), result.cues, { indent: 1, backups: 3 })
+          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError, revision: cuesFingerprint(result.cues) }
         }, { projectDir: dir })
         return send(response, { jobId: job.id })
       }
@@ -1022,7 +1076,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       out = join(videoDir, basename(media, extname(media)) + '.srt')
       backup = makeRoom(out)
     }
-        writeFileSync(out, '\uFEFF' + toSrt(rows), 'utf8')
+        writeTextAtomic(out, '\uFEFF' + toSrt(rows), { backups: 1 })
     return send(response, { ok: true, out, backup, stats: cueStats(rows) })
       }
 

@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 
 /**
  * hints.json carries the user's context for the translator:
@@ -27,6 +28,6 @@ export function saveHints(projectDir, { tags, note }) {
     tags: [...new Set(parsed)].slice(0, 20),
     note: String(note || '').trim(),
   }
-  writeFileSync(hintsPath(projectDir), JSON.stringify(clean, null, 2) + '\n', 'utf8')
+  writeJsonAtomic(hintsPath(projectDir), clean, { indent: 2, backups: 1 })
   return clean
 }

@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 
 /** Per-project user state lives beside the projects, not inside them. */
 export function registryPath(root) {
@@ -19,7 +20,7 @@ export function loadRegistry(root) {
 }
 
 export function saveRegistry(root, registry) {
-  writeFileSync(registryPath(root), JSON.stringify(registry, null, 1), 'utf8')
+  writeJsonAtomic(registryPath(root), registry, { indent: 1, backups: 1 })
 }
 
 export function patchProject(root, dir, patch) {

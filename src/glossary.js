@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { effectiveSetIds, loadLibrary, selectedCorrections, selectedTerms } from './library.js'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 
 /**
  * glossary.json sits next to cues.json:
@@ -257,7 +258,7 @@ export function mergeGlossary(existing, incoming, options = {}) {
 
 export function saveGlossary(path, glossary) {
   const payload = { version: 1, strict: glossary.strict === true, sets: Array.isArray(glossary.sets) ? glossary.sets : [], terms: glossary.terms, corrections: glossary.corrections }
-  writeFileSync(path, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+  writeJsonAtomic(path, payload, { indent: 2, backups: 1 })
   return payload
 }
 
@@ -273,4 +274,3 @@ export async function fetchGlossaryText(url, options = {}) {
   if (text.length > 1024 * 1024) throw new Error('the glossary document is larger than 1 MB')
   return text
 }
-

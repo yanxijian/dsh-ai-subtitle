@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-19a'
+    const BUILD = 'ui-2026-12-19b'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -75,9 +75,54 @@ window.__ModuleLoader__.load({
       const response = await fetch(API + path, options)
       const text = await response.text()
       try {
-        return JSON.parse(text)
+        const parsed = JSON.parse(text)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          // Keep the transport status out of JSON.stringify snapshots while
+          // letting callers distinguish a definitive 4xx from a transient 5xx.
+          Object.defineProperty(parsed, 'httpStatus', { value: response.status, enumerable: false })
+        }
+        return parsed
       } catch {
-        return { error: text || response.statusText }
+        return { error: text || response.statusText, httpStatus: response.status }
+      }
+    }
+
+    const JOB_POLL_MS = 2000
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    /**
+     * Poll a server job until it is terminal or the server gives a definitive
+     * answer. Network failures and 5xx/429 responses leave the job running on
+     * the server, so keep polling instead of detaching the UI from it.
+     */
+    async function waitForJob(jobId, { onProgress, onTransient } = {}) {
+      for (;;) {
+        await wait(JOB_POLL_MS)
+        let job
+        try {
+          job = await callApi('/job?id=' + encodeURIComponent(jobId))
+        } catch (error) {
+          if (onTransient) onTransient(String(error && error.message ? error.message : error))
+          continue
+        }
+        if (!job || typeof job !== 'object') {
+          if (onTransient) onTransient('任务状态响应异常')
+          continue
+        }
+        if (job.error && !job.status) {
+          const status = Number(job.httpStatus)
+          const definitive = /^unknown job$/i.test(String(job.error))
+            || (status >= 400 && status < 500 && status !== 408 && status !== 429)
+          if (definitive) return { status: 'failed', error: String(job.error), pollError: true }
+          if (onTransient) onTransient(String(job.error))
+          continue
+        }
+        if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') return job
+        if (job.status === 'running') {
+          if (onProgress) onProgress(job)
+          continue
+        }
+        if (onTransient) onTransient('任务状态响应异常')
       }
     }
 
@@ -440,6 +485,7 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState(null)
       const [error, setError] = useState('')
       const [installDir, setInstallDir] = useState('')
+      const [installDirDraft, setInstallDirDraft] = useState('')
       const [withModel, setWithModel] = useState(false)
       const [media, setMedia] = useState('')
       const [notice, setNotice] = useState('')
@@ -451,6 +497,7 @@ window.__ModuleLoader__.load({
       const [translateJobId, setTranslateJobId] = useState('')
       const [translateNotice, setTranslateNotice] = useState('')
       const [translateError, setTranslateError] = useState('')
+      const [writeNotice, setWriteNotice] = useState('')
       const [hints, setHints] = useState({ tags: [], note: '' })
       const [tagDraft, setTagDraft] = useState('')
       const [contextDialog, setContextDialog] = useState(false)
@@ -500,19 +547,95 @@ window.__ModuleLoader__.load({
       const [removeDialog, setRemoveDialog] = useState('')
       const [deleteDialog, setDeleteDialog] = useState(null)
       const [migrateTarget, setMigrateTarget] = useState('')
+      const [pendingActions, setPendingActions] = useState({})
       const mounted = useRef(true)
 
       const inFlight = useRef(false)
+      const refreshSeq = useRef(0)
+      const installDirRef = useRef('')
+      const projectEpoch = useRef(0)
+      const activeProjectDir = useRef('')
+      const routeSeq = useRef(0)
+      const hintsSeq = useRef(0)
+      const glossarySeq = useRef(0)
+      const reviewSeq = useRef(0)
+      const actionLocks = useRef({})
+      const translateBusyRef = useRef(false)
       const lastStatus = useRef('')
       const lastProjects = useRef('')
+
+      const projectStillCurrent = (token, dir) =>
+        token === projectEpoch.current && activeProjectDir.current === dir
+
+      const beginAction = (name) => {
+        if (actionLocks.current[name]) return false
+        actionLocks.current[name] = true
+        setPendingActions((current) => ({ ...current, [name]: true }))
+        return true
+      }
+
+      const endAction = (name) => {
+        actionLocks.current[name] = false
+        setPendingActions((current) => ({ ...current, [name]: false }))
+      }
+
+      const commitInstallDir = (value) => {
+        const next = String(value || '').trim()
+        if (!next) {
+          setInstallDirDraft(installDirRef.current)
+          return
+        }
+        setInstallDirDraft(next)
+        if (next === installDirRef.current) return
+        // Commit the typed directory only on an explicit action. Changing the
+        // committed value rebuilds refresh; the editable draft stays inert.
+        installDirRef.current = next
+        lastStatus.current = ''
+        inFlight.current = false
+        refreshSeq.current += 1
+        setStatus(null)
+        setError('')
+        setInstallDir(next)
+      }
+
+      const closeProject = () => {
+        projectEpoch.current += 1
+        activeProjectDir.current = ''
+        routeSeq.current += 1
+        hintsSeq.current += 1
+        glossarySeq.current += 1
+        reviewSeq.current += 1
+        setDetail(null)
+        setEditing(false)
+        setDraft([])
+        setReview(null)
+        setReviewBatch(null)
+        setReviewInput('')
+        setFeedbackDraft({})
+        setBatchNote('')
+        setTranslateError('')
+        setWriteNotice('')
+        setHints({ tags: [], note: '' })
+        setGlossaryInfo(null)
+        setSelectedSets([])
+        setLlmRoute(null)
+      }
+
       const refresh = useCallback(async () => {
         if (typeof document !== 'undefined' && document.hidden) return
         if (inFlight.current) return
+        const requestedDir = installDir
+        const run = refreshSeq.current + 1
+        refreshSeq.current = run
         inFlight.current = true
         try {
-          const query = installDir ? '?installDir=' + encodeURIComponent(installDir) : ''
+          const query = requestedDir ? '?installDir=' + encodeURIComponent(requestedDir) : ''
           const next = await callApi('/status' + query)
-          if (!mounted.current) return
+          const current = () =>
+            mounted.current && refreshSeq.current === run && installDirRef.current === requestedDir
+          const currentFor = (dir) =>
+            mounted.current && refreshSeq.current === run && installDirRef.current === dir
+          if (!current()) return
           if (next.error) setError(String(next.error))
           else {
             const signature = JSON.stringify(next)
@@ -521,11 +644,15 @@ window.__ModuleLoader__.load({
               setStatus(next)
             }
             setError('')
-            if (!installDir) setInstallDir(next.root)
+            if (!requestedDir) {
+              installDirRef.current = next.root
+              setInstallDir(next.root)
+              setInstallDirDraft(next.root)
+            }
           }
           if (next.error) trace('status:error ' + next.error)
           const list = await callApi('/projects')
-          if (mounted.current && Array.isArray(list.projects)) {
+          if (currentFor(requestedDir || next.root) && Array.isArray(list.projects)) {
             const signature = JSON.stringify(list.projects)
             if (signature !== lastProjects.current) {
               lastProjects.current = signature
@@ -533,7 +660,7 @@ window.__ModuleLoader__.load({
             }
           }
         } finally {
-          inFlight.current = false
+          if (refreshSeq.current === run) inFlight.current = false
         }
       }, [installDir])
 
@@ -565,8 +692,7 @@ window.__ModuleLoader__.load({
           setDeleteDialog(null)
           setComponentDialog('')
           setRemoveDialog('')
-          setDetail(null)
-          setEditing(false)
+          closeProject()
           setPicker(null)
         }
         window.addEventListener('keydown', onKey)
@@ -574,13 +700,24 @@ window.__ModuleLoader__.load({
       }, [deleteDialog, componentDialog, removeDialog, detail, picker])
 
       const install = async () => {
-        setNotice('正在启动安装任务…')
-        const result = await callApi('/install', {
-          method: 'POST',
-          body: JSON.stringify({ installDir: installDir || undefined, withModel }),
-        })
-        setNotice(result.error ? '安装失败：' + result.error : '安装任务已启动：' + result.jobId)
-        refresh()
+        if (!beginAction('install')) return
+        try {
+          setNotice('正在启动安装任务…')
+          let result
+          try {
+            result = await callApi('/install', {
+              method: 'POST',
+              body: JSON.stringify({ installDir: installDirRef.current || undefined, withModel }),
+            })
+          } catch (error) {
+            setNotice('安装失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          setNotice(result.error ? '安装失败：' + result.error : '安装任务已启动：' + result.jobId)
+          refresh()
+        } finally {
+          endAction('install')
+        }
       }
 
       const KIND_LABEL = { install: '安装', transcribe: '转写', translate: '翻译' }
@@ -606,7 +743,7 @@ window.__ModuleLoader__.load({
       const applyPick = (target, chosen) => {
         if (target === 'projects') setProjectsDraft(chosen)
         else if (target === 'media') setMedia(chosen)
-        else setInstallDir(chosen)
+        else commitInstallDir(chosen)
       }
 
       const browseFor = async (mode, startDir, target = 'install') => {
@@ -627,29 +764,60 @@ window.__ModuleLoader__.load({
       }
 
       const tidySubtitles = async () => {
-        if (!detail) return
-        const merged = await callApi('/review/merge', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
-        if (merged.error) {
+        if (!detail || translateBusyRef.current || !beginAction('tidy')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        try {
+          let merged
+          try {
+            merged = await callApi('/review/merge', { method: 'POST', body: JSON.stringify({ dir }) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              setMergeDialog(false)
+              setNotice('整理失败（合并）：' + String(error && error.message ? error.message : error))
+            }
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (merged.error) {
+            setMergeDialog(false)
+            setNotice('整理失败（合并）：' + merged.error)
+            return
+          }
+          let split
+          try {
+            split = await callApi('/review/split', { method: 'POST', body: JSON.stringify({ dir }) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              setMergeDialog(false)
+              setNotice('整理失败（拆分）：' + String(error && error.message ? error.message : error))
+              await openProject({ dir })
+            }
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
           setMergeDialog(false)
-          setNotice('整理失败（合并）：' + merged.error)
-          return
+          if (split.error) {
+            setNotice('整理失败（拆分）：' + split.error)
+            await openProject({ dir })
+            return
+          }
+          setNotice(
+            '整理完成：合并 ' + merged.merged + ' 处、拆分 ' + split.split + ' 处，' + merged.before + ' 条 → ' + split.after + ' 条',
+          )
+          await openProject({ dir })
+          refresh()
+        } finally {
+          endAction('tidy')
         }
-        const split = await callApi('/review/split', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
-        setMergeDialog(false)
-        if (split.error) {
-          setNotice('整理失败（拆分）：' + split.error)
-          return
-        }
-        setNotice(
-          '整理完成：合并 ' + merged.merged + ' 处、拆分 ' + split.split + ' 处，' + merged.before + ' 条 → ' + split.after + ' 条',
-        )
-        await openProject(detail)
-        refresh()
       }
 
       const removeAudio = async () => {
         if (!detail) return
-        const result = await callApi('/project/audio', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
+        const dir = detail.dir
+        const token = projectEpoch.current
+        const result = await callApi('/project/audio', { method: 'POST', body: JSON.stringify({ dir }) })
+        if (!projectStillCurrent(token, dir)) return
         setAudioDialog(false)
         if (result.error) {
           setNotice('删除音频失败：' + result.error)
@@ -661,7 +829,10 @@ window.__ModuleLoader__.load({
 
       const openQuality = async () => {
         if (!detail) return
-        const result = await callApi('/quality?dir=' + encodeURIComponent(detail.dir))
+        const dir = detail.dir
+        const token = projectEpoch.current
+        const result = await callApi('/quality?dir=' + encodeURIComponent(dir))
+        if (!projectStillCurrent(token, dir)) return
         if (result.error) {
           setNotice('质量报告：' + result.error)
           return
@@ -671,53 +842,82 @@ window.__ModuleLoader__.load({
       }
 
       const resplitNow = async () => {
-        if (!detail) return
+        if (!detail || translateBusyRef.current) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        translateBusyRef.current = true
         setTranslateBusy(true)
+        setTranslateNotice('智能拆分中…')
         setTranslateError('')
-        const result = await callApi('/review/resplit', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
-        if (result.error) {
-          setTranslateBusy(false)
-          setTranslateError(result.error)
-          return
-        }
-        setNotice('智能拆分已开始')
-        for (let tick = 0; tick < 900; tick += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 2000))
-          const job = await callApi('/job?id=' + encodeURIComponent(result.jobId))
-          if (job.error) {
-            setNotice('智能拆分：' + job.error)
-            break
+        let jobError = ''
+        let splitWarning = ''
+        try {
+          let result
+          try {
+            result = await callApi('/review/resplit', { method: 'POST', body: JSON.stringify({ dir }) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              const message = String(error && error.message ? error.message : error)
+              setNotice('智能拆分失败：' + message)
+              setTranslateError(message)
+            }
+            return
           }
+          if (result.error) {
+            if (projectStillCurrent(token, dir)) {
+              setTranslateError(result.error)
+              setNotice('智能拆分失败：' + result.error)
+            }
+            return
+          }
+          setNotice('智能拆分已开始')
+          const job = await waitForJob(result.jobId, {
+            onProgress: (currentJob) => {
+              if (activeProjectDir.current !== dir) return
+              setTranslateError('')
+              setNotice('智能拆分中：' + (currentJob.msg || currentJob.pct + '%'))
+            },
+            onTransient: (message) => {
+              setNotice('智能拆分状态查询失败：' + message + '，仍在重试…')
+              if (activeProjectDir.current === dir) {
+                setTranslateError('智能拆分状态查询失败，仍在重试…')
+              }
+            },
+          })
           if (job.status === 'done') {
             const info = job.result || {}
             if (info.failed > 0) {
-              const detail = info.lastError ? '：' + info.lastError : ''
-              const warning = '智能拆分完成，但有 ' + info.failed + ' 条未能拆分' + detail
-              setTranslateError(warning)
-              setNotice(warning)
+              const reason = info.lastError ? '：' + info.lastError : ''
+              splitWarning = '智能拆分完成，但有 ' + info.failed + ' 条未能拆分' + reason
+              setNotice(splitWarning)
             } else {
               setNotice('智能拆分完成')
             }
-            break
-          }
-          if (job.status === 'failed') {
-            setTranslateError(job.error || '未知错误')
-            setNotice('智能拆分失败')
-            break
-          }
-          if (job.status === 'cancelled') {
+          } else if (job.status === 'failed') {
+            jobError = job.error || '未知错误'
+            setNotice(job.pollError ? '智能拆分：' + jobError : '智能拆分失败')
+          } else if (job.status === 'cancelled') {
             setNotice('智能拆分已取消')
-            break
           }
-          setNotice('智能拆分中：' + (job.msg || job.pct + '%'))
+          if (activeProjectDir.current === dir) {
+            await openProject({ dir })
+            if (splitWarning) setTranslateError(splitWarning)
+            else if (jobError) setTranslateError(jobError)
+          }
+          refresh()
+        } finally {
+          translateBusyRef.current = false
+          setTranslateBusy(false)
+          setTranslateNotice('')
         }
-        setTranslateBusy(false)
-        await openProject(detail)
-        refresh()
       }
 
       const libraryAction = async (payload) => {
-        const result = await callApi('/library', { method: 'POST', body: JSON.stringify({ dir: detail.dir, ...payload }) })
+        if (!detail) return false
+        const dir = detail.dir
+        const token = projectEpoch.current
+        const result = await callApi('/library', { method: 'POST', body: JSON.stringify({ dir, ...payload }) })
+        if (!projectStillCurrent(token, dir)) return false
         if (result.error) {
           setNotice('术语库：' + result.error)
           return false
@@ -856,26 +1056,35 @@ window.__ModuleLoader__.load({
 
       const toggleSet = async (id) => {
         if (!detail) return
+        const dir = detail.dir
+        const token = projectEpoch.current
         const next = selectedSets.includes(id)
           ? selectedSets.filter((item) => item !== id)
           : [...selectedSets, id]
+        glossarySeq.current += 1
         const result = await callApi('/glossary/sets', {
           method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, sets: next }),
+          body: JSON.stringify({ dir, sets: next }),
         })
+        if (!projectStillCurrent(token, dir)) return
         if (result.error) {
           setNotice('术语库：' + result.error)
           return
         }
         setSelectedSets(next)
-        const glossary = await callApi('/glossary?dir=' + encodeURIComponent(detail.dir))
+        const glossary = await callApi('/glossary?dir=' + encodeURIComponent(dir))
+        if (!projectStillCurrent(token, dir)) return
         if (!glossary.error) setGlossaryInfo(glossary.glossary)
       }
 
       const applyHintPreset = async (setId, name) => {
+        if (!detail) return
+        const dir = detail.dir
+        const token = projectEpoch.current
         if (await libraryAction({ action: 'apply-hint', id: setId, name })) {
+          if (!projectStillCurrent(token, dir)) return
           setNotice('已套用背景模板：' + name)
-          await loadHints(detail.dir)
+          await loadHints(dir, token)
         }
       }
 
@@ -926,8 +1135,7 @@ window.__ModuleLoader__.load({
         if (result.failed && result.failed.length) parts.push('未移动：' + result.failed.join('、'))
         setNotice(parts.join('，'))
         setProjectsDialog(false)
-        setDetail(null)
-        setEditing(false)
+        closeProject()
         refresh()
         loadProjectsInfo()
       }
@@ -1075,18 +1283,28 @@ window.__ModuleLoader__.load({
           setNotice('请填写迁移目标目录')
           return
         }
-        const result = await callApi('/runtime/migrate', {
-          method: 'POST',
-          body: JSON.stringify({ target: migrateTarget.trim() }),
-        })
-        if (result.error) {
-          setNotice('迁移失败：' + result.error)
-          return
+        if (!beginAction('migrate')) return
+        try {
+          let result
+          try {
+            result = await callApi('/runtime/migrate', {
+              method: 'POST',
+              body: JSON.stringify({ target: migrateTarget.trim() }),
+            })
+          } catch (error) {
+            setNotice('迁移失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (result.error) {
+            setNotice('迁移失败：' + result.error)
+            return
+          }
+          commitInstallDir(result.root)
+          setMigrateTarget('')
+          setNotice('已迁移到 ' + result.root)
+        } finally {
+          endAction('migrate')
         }
-        setInstallDir(result.root)
-        setMigrateTarget('')
-        setNotice('已迁移到 ' + result.root)
-        refresh()
       }
 
       const transcribe = async () => {
@@ -1094,13 +1312,24 @@ window.__ModuleLoader__.load({
           setNotice('请先填写视频或音频的绝对路径')
           return
         }
-        setNotice('正在启动转写任务…')
-        const result = await callApi('/transcribe', {
-          method: 'POST',
-          body: JSON.stringify({ installDir: installDir || undefined, media: media.trim() }),
-        })
-        setNotice(result.error ? '转写失败：' + result.error : '转写任务已启动：' + result.jobId)
-        refresh()
+        if (!beginAction('transcribe')) return
+        try {
+          setNotice('正在启动转写任务…')
+          let result
+          try {
+            result = await callApi('/transcribe', {
+              method: 'POST',
+              body: JSON.stringify({ installDir: installDirRef.current || undefined, media: media.trim() }),
+            })
+          } catch (error) {
+            setNotice('转写失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          setNotice(result.error ? '转写失败：' + result.error : '转写任务已启动：' + result.jobId)
+          refresh()
+        } finally {
+          endAction('transcribe')
+        }
       }
 
       const reviewLabel = (progress) => {
@@ -1122,126 +1351,230 @@ window.__ModuleLoader__.load({
         refresh()
       }
 
-      const loadRoute = async () => {
-        const result = await callApi('/llm/route')
+      const loadRoute = async (dir = activeProjectDir.current, token = projectEpoch.current) => {
+        if (!dir || !projectStillCurrent(token, dir)) return
+        const seq = ++routeSeq.current
+        let result
+        try {
+          result = await callApi('/llm/route?dir=' + encodeURIComponent(dir))
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('读取模型失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir) || seq !== routeSeq.current) return
         if (!result.error) setLlmRoute(result)
       }
 
       const chooseRoute = async (value) => {
         if (!detail || !value) return
+        const dir = detail.dir
+        const token = projectEpoch.current
         const separator = value.indexOf('/')
         const provider = value.slice(0, separator)
         const model = value.slice(separator + 1)
-        await callApi('/llm/route', { method: 'POST', body: JSON.stringify({ dir: detail.dir, provider, model }) })
+        routeSeq.current += 1
+        let result
+        try {
+          result = await callApi('/llm/route', { method: 'POST', body: JSON.stringify({ dir, provider, model }) })
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('保存模型失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
+        if (result.error) {
+          setNotice('保存模型失败：' + result.error)
+          return
+        }
         setLlmRoute((current) => (current ? { ...current, active: { provider, model } } : { providers: [], active: { provider, model } }))
       }
 
       const translateNow = async (all) => {
-        if (!detail) return
+        if (!detail || translateBusyRef.current) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        translateBusyRef.current = true
         setTranslateBusy(true)
         setTranslateNotice('翻译中…')
         setTranslateError('')
+        let jobError = ''
         try {
-          const payload = { dir: detail.dir, mode: proofread ? 'proofread' : 'translate', concurrency: fastTranslate ? 3 : 1 }
+          const payload = { dir, mode: proofread ? 'proofread' : 'translate', concurrency: fastTranslate ? 3 : 1 }
           if (all) payload.all = true
           else if (reviewBatch) payload.batch = reviewBatch.batch
           if (llmRoute && llmRoute.active) {
             payload.provider = llmRoute.active.provider
             payload.model = llmRoute.active.model
           }
-          const result = await callApi('/review/translate', { method: 'POST', body: JSON.stringify(payload) })
+          let result
+          try {
+            result = await callApi('/review/translate', { method: 'POST', body: JSON.stringify(payload) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              const message = String(error && error.message ? error.message : error)
+              setNotice('翻译失败：' + message)
+              setTranslateError(message)
+            }
+            return
+          }
           if (result.error) {
-            setNotice('翻译失败：' + result.error)
-            setTranslateError(result.error)
+            if (projectStillCurrent(token, dir)) {
+              setNotice('翻译失败：' + result.error)
+              setTranslateError(result.error)
+            }
             return
           }
           if (result.jobId) {
             setTranslateJobId(result.jobId)
             setNotice('开始翻译：共 ' + result.total + ' 批')
             setTranslateNotice('准备中…')
-            const dir = detail.dir
-          let jobError = ''
-            for (let tick = 0; tick < 900; tick += 1) {
-              await new Promise((resolve) => setTimeout(resolve, 2000))
-              const job = await callApi('/job?id=' + encodeURIComponent(result.jobId))
-              if (job.error) {
-                setNotice('翻译任务：' + job.error)
-                break
-              }
-              if (job.status === 'done') {
-                setNotice('翻译完成')
-                break
-              }
-              if (job.status === 'failed') {
-                setNotice('翻译失败：' + (job.error || '未知错误'))
-                jobError = job.error || '未知错误'
-                break
-              }
-              if (job.status === 'cancelled') {
-                setNotice('翻译已取消')
-                break
-              }
-              setNotice('翻译中：' + (job.msg || job.pct + '% ' + (job.phase || '')))
-              setTranslateNotice(job.msg || '翻译中…')
+            const job = await waitForJob(result.jobId, {
+              onProgress: (currentJob) => {
+                if (activeProjectDir.current !== dir) return
+                setTranslateError('')
+                setNotice('翻译中：' + (currentJob.msg || currentJob.pct + '% ' + (currentJob.phase || '')))
+                setTranslateNotice(currentJob.msg || '翻译中…')
+              },
+              onTransient: (message) => {
+                setNotice('翻译状态查询失败：' + message + '，仍在重试…')
+                if (activeProjectDir.current === dir) setTranslateNotice('状态查询失败，正在重试…')
+              },
+            })
+            if (job.status === 'done') {
+              setNotice('翻译完成')
+            } else if (job.status === 'failed') {
+              jobError = job.error || '未知错误'
+              setNotice(job.pollError ? '翻译任务：' + jobError : '翻译失败：' + jobError)
+            } else if (job.status === 'cancelled') {
+              setNotice('翻译已取消')
             }
-            setTranslateJobId('')
-            await openProject(detail)
-            if (jobError) setTranslateError(jobError)
+            if (activeProjectDir.current === dir) {
+              await openProject({ dir })
+              if (jobError) setTranslateError(jobError)
+            }
             refresh()
             return
           }
+          if (!projectStillCurrent(token, dir)) return
           setNotice('已翻译批次 ' + result.batch + '（' + result.route + '），写入 ' + result.cues + ' 条' + (result.jpChanged ? '，校正日文 ' + result.jpChanged + ' 条' : ''))
           setFeedbackDraft({})
           setBatchNote('')
           setTranslateError('')
-          await openProject(detail)
+          await openProject({ dir })
         } finally {
+          translateBusyRef.current = false
           setTranslateBusy(false)
           setTranslateNotice('')
+          setTranslateJobId('')
         }
       }
 
       const saveFeedbackAndRetranslate = async () => {
-        if (!detail || !reviewBatch) return
+        if (!detail || !reviewBatch || translateBusyRef.current || !beginAction('saveFeedback')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
         const batch = reviewBatch.batch
-        for (const [range, note] of Object.entries(feedbackDraft)) {
-          if (!note.trim()) continue
-          await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir: detail.dir, batch, range, note }) })
+        const drafts = { ...feedbackDraft }
+        const batchText = batchNote
+        try {
+          for (const [range, note] of Object.entries(drafts)) {
+            if (!note.trim()) continue
+            let saved
+            try {
+              saved = await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir, batch, range, note }) })
+            } catch (error) {
+              if (projectStillCurrent(token, dir)) setNotice('保存意见失败：' + String(error && error.message ? error.message : error))
+              return
+            }
+            if (!projectStillCurrent(token, dir)) return
+            if (saved.error) {
+              setNotice('保存意见失败：' + saved.error)
+              return
+            }
+          }
+          if (batchText.trim()) {
+            let saved
+            try {
+              saved = await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir, batch, note: batchText }) })
+            } catch (error) {
+              if (projectStillCurrent(token, dir)) setNotice('保存意见失败：' + String(error && error.message ? error.message : error))
+              return
+            }
+            if (!projectStillCurrent(token, dir)) return
+            if (saved.error) {
+              setNotice('保存意见失败：' + saved.error)
+              return
+            }
+          }
+          setBatchNote('')
+          await translateNow(false)
+        } finally {
+          endAction('saveFeedback')
         }
-        if (batchNote.trim()) {
-          await callApi('/review/feedback', { method: 'POST', body: JSON.stringify({ dir: detail.dir, batch, note: batchNote }) })
-        }
-        setBatchNote('')
-        await translateNow(false)
       }
 
-      const loadHints = async (dir) => {
-        const result = await callApi('/hints?dir=' + encodeURIComponent(dir))
+      const loadHints = async (dir, token = projectEpoch.current) => {
+        if (!projectStillCurrent(token, dir)) return
+        const seq = ++hintsSeq.current
+        let result
+        try {
+          result = await callApi('/hints?dir=' + encodeURIComponent(dir))
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('读取背景失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir) || seq !== hintsSeq.current) return
         if (!result.error) setHints({ tags: result.tags || [], note: result.note || '' })
       }
 
-      const loadGlossaryInfo = async (dir) => {
-        const result = await callApi('/glossary?dir=' + encodeURIComponent(dir))
+      const loadGlossaryInfo = async (dir, token = projectEpoch.current) => {
+        if (!projectStillCurrent(token, dir)) return false
+        const seq = ++glossarySeq.current
+        let result
+        try {
+          result = await callApi('/glossary?dir=' + encodeURIComponent(dir))
+        } catch {
+          return false
+        }
+        if (!projectStillCurrent(token, dir) || seq !== glossarySeq.current) return false
         if (!result.error) setGlossaryInfo(result.glossary)
-        const lib = await callApi('/library?dir=' + encodeURIComponent(dir))
+        let lib
+        try {
+          lib = await callApi('/library?dir=' + encodeURIComponent(dir))
+        } catch {
+          return false
+        }
+        if (!projectStillCurrent(token, dir) || seq !== glossarySeq.current) return false
         if (!lib.error) {
           setLibrary(lib.library)
           setSelectedSets(lib.selected || [])
         }
+        return true
       }
 
       const openContextDialog = async () => {
         if (!detail) return
-        await loadGlossaryInfo(detail.dir)
+        const dir = detail.dir
+        const token = projectEpoch.current
+        await loadGlossaryInfo(dir, token)
+        if (!projectStillCurrent(token, dir)) return
         setContextDialog(true)
       }
 
       const saveContext = async () => {
         if (!detail) return
-        const result = await callApi('/hints', {
-          method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, tags: hints.tags, note: hints.note }),
-        })
+        const dir = detail.dir
+        const token = projectEpoch.current
+        let result
+        try {
+          result = await callApi('/hints', {
+            method: 'POST',
+            body: JSON.stringify({ dir, tags: hints.tags, note: hints.note }),
+          })
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('保存失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
         if (result.error) {
           setNotice('保存失败：' + result.error)
           return
@@ -1263,22 +1596,36 @@ window.__ModuleLoader__.load({
           setNotice('请先粘贴 CSV 内容')
           return
         }
-        const result = await callApi('/glossary/import', {
-          method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, text: glossaryText }),
-        })
+        const dir = detail.dir
+        const token = projectEpoch.current
+        let result
+        try {
+          result = await callApi('/glossary/import', {
+            method: 'POST',
+            body: JSON.stringify({ dir, text: glossaryText }),
+          })
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('导入失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
         if (result.error) {
           setNotice('导入失败：' + result.error)
           return
         }
         setGlossaryText('')
-        await loadGlossaryInfo(detail.dir)
-        setNotice('术语表已导入：新增 ' + result.summary.added + '，更新 ' + result.summary.updated)
+        await loadGlossaryInfo(dir, token)
+        if (projectStillCurrent(token, dir)) {
+          setNotice('术语表已导入：新增 ' + result.summary.added + '，更新 ' + result.summary.updated)
+        }
       }
 
       const exportGlossary = async () => {
         if (!detail) return
-        const result = await callApi('/glossary/export', { method: 'POST', body: JSON.stringify({ dir: detail.dir }) })
+        const dir = detail.dir
+        const token = projectEpoch.current
+        const result = await callApi('/glossary/export', { method: 'POST', body: JSON.stringify({ dir }) })
+        if (!projectStillCurrent(token, dir)) return
         if (result.error) {
           setNotice('导出失败：' + result.error)
           return
@@ -1286,8 +1633,19 @@ window.__ModuleLoader__.load({
         setNotice('已导出 CSV：' + result.path)
       }
 
-      const loadReview = async (dir, batchId) => {
-        const status = await callApi('/review/status?dir=' + encodeURIComponent(dir))
+      const loadReview = async (dir, batchId, token = projectEpoch.current) => {
+        if (!projectStillCurrent(token, dir)) return
+        const seq = ++reviewSeq.current
+        let status
+        try {
+          status = await callApi('/review/status?dir=' + encodeURIComponent(dir))
+        } catch (error) {
+          if (projectStillCurrent(token, dir) && seq === reviewSeq.current) {
+            setNotice('读取翻译进度失败：' + String(error && error.message ? error.message : error))
+          }
+          return
+        }
+        if (!projectStillCurrent(token, dir) || seq !== reviewSeq.current) return
         if (status.error) {
           setReview(null)
           setReviewBatch(null)
@@ -1299,24 +1657,47 @@ window.__ModuleLoader__.load({
           setReviewBatch(null)
           return
         }
-        const got = await callApi('/review/next?dir=' + encodeURIComponent(dir) + '&batch=' + encodeURIComponent(wanted))
+        let got
+        try {
+          got = await callApi('/review/next?dir=' + encodeURIComponent(dir) + '&batch=' + encodeURIComponent(wanted))
+        } catch (error) {
+          if (projectStillCurrent(token, dir) && seq === reviewSeq.current) {
+            setReviewBatch(null)
+            setNotice('读取批次失败：' + String(error && error.message ? error.message : error))
+          }
+          return
+        }
+        if (!projectStillCurrent(token, dir) || seq !== reviewSeq.current) return
         setReviewBatch(got.error || got.done ? null : got)
       }
 
       const applyReview = async () => {
-        if (!detail || !reviewBatch) return
-        const result = await callApi('/review/apply', {
-          method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, batch: reviewBatch.batch, lines: reviewInput, allowEmpty: reviewAllowEmpty }),
-        })
-        if (result.error) {
-          setNotice('应用失败：' + result.error)
-          return
+        if (!detail || !reviewBatch || !beginAction('applyReview')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        try {
+          let result
+          try {
+            result = await callApi('/review/apply', {
+              method: 'POST',
+              body: JSON.stringify({ dir, batch: reviewBatch.batch, lines: reviewInput, allowEmpty: reviewAllowEmpty }),
+            })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) setNotice('应用失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (result.error) {
+            setNotice('应用失败：' + result.error)
+            return
+          }
+          const skipped = result.skipped ? `，跳過 ${result.skipped} 段` : ''
+          setNotice(`已应用批次 ${result.batch}：写入 ${result.cues} 条${skipped}`)
+          setReviewInput('')
+          await openProject({ dir })
+        } finally {
+          endAction('applyReview')
         }
-        const skipped = result.skipped ? `，跳過 ${result.skipped} 段` : ''
-        setNotice(`已应用批次 ${result.batch}：写入 ${result.cues} 条${skipped}`)
-        setReviewInput('')
-        await openProject(detail)
       }
 
       const copyBatch = async () => {
@@ -1330,7 +1711,40 @@ window.__ModuleLoader__.load({
       }
 
       const openProject = async (project) => {
-        const next = await callApi('/project?dir=' + encodeURIComponent(project.dir))
+        if (!project || !project.dir) return
+        const dir = project.dir
+        const token = projectEpoch.current + 1
+        projectEpoch.current = token
+        const previousDir = activeProjectDir.current
+        activeProjectDir.current = dir
+        if (previousDir !== dir) {
+          routeSeq.current += 1
+          hintsSeq.current += 1
+          glossarySeq.current += 1
+          reviewSeq.current += 1
+          setDetail(null)
+          setEditing(false)
+          setDraft([])
+          setReview(null)
+          setReviewBatch(null)
+          setReviewInput('')
+          setFeedbackDraft({})
+          setBatchNote('')
+          setTranslateError('')
+          setWriteNotice('')
+          setHints({ tags: [], note: '' })
+          setGlossaryInfo(null)
+          setSelectedSets([])
+          setLlmRoute(null)
+        }
+        let next
+        try {
+          next = await callApi('/project?dir=' + encodeURIComponent(dir))
+        } catch (error) {
+          if (projectStillCurrent(token, dir)) setNotice('读取项目失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
         if (next.error) {
           setNotice('读取项目失败：' + next.error)
           return
@@ -1344,9 +1758,10 @@ window.__ModuleLoader__.load({
         setFeedbackDraft({})
         setBatchNote('')
         setTranslateError('')
-        loadRoute()
-        loadHints(next.dir)
-        loadReview(next.dir)
+        setWriteNotice('')
+        loadRoute(next.dir, token)
+        loadHints(next.dir, token)
+        loadReview(next.dir, undefined, token)
       }
 
       const togglePin = async (project) => {
@@ -1367,8 +1782,7 @@ window.__ModuleLoader__.load({
         }
         setNotice(mode === 'files' ? '已删除本地项目目录' : '已从列表移除（本地文件保留）')
         if (detail && detail.dir === dir) {
-          setDetail(null)
-          setEditing(false)
+          closeProject()
         }
         refresh()
       }
@@ -1392,28 +1806,48 @@ window.__ModuleLoader__.load({
       }
 
       const saveEdits = async () => {
-        if (!detail) return
-        const cues = draft.map((cue) => {
-          const out = { from: cue.from, to: cue.to, jp: cue.jp, zh: cue.zh }
-          if (cue.skip === true) out.skip = true
-          // projectDetail carries effective times for every cue; only a fixed
-          // (or just-nudged) cue should turn those back into manual timing.
-          if (cue.fixed === true) {
-            if (Number.isFinite(Number(cue.start))) out.start = Number(cue.start)
-            if (Number.isFinite(Number(cue.end))) out.end = Number(cue.end)
+        if (!detail || !beginAction('saveCues')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        setWriteNotice('')
+        try {
+          const cues = draft.map((cue) => {
+            const out = { from: cue.from, to: cue.to, jp: cue.jp, zh: cue.zh }
+            if (cue.skip === true) out.skip = true
+            // projectDetail carries effective times for every cue; only a fixed
+            // (or just-nudged) cue should turn those back into manual timing.
+            if (cue.fixed === true) {
+              if (Number.isFinite(Number(cue.start))) out.start = Number(cue.start)
+              if (Number.isFinite(Number(cue.end))) out.end = Number(cue.end)
+            }
+            return out
+          })
+          let result
+          try {
+            result = await callApi('/save-cues', {
+              method: 'POST',
+              body: JSON.stringify({ dir, cues, baseRevision: detail.revision ?? null }),
+            })
+          } catch (error) {
+            setNotice('保存失败：' + String(error && error.message ? error.message : error))
+            return
           }
-          return out
-        })
-        const result = await callApi('/save-cues', {
-          method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, cues }),
-        })
-        if (result.error) {
-          setNotice('保存失败：' + result.error)
-          return
+          if (result.code === 'CUES_CHANGED') {
+            const message = '保存已取消：项目字幕已被其他操作更新。请重新打开项目，确认最新内容后再修改并保存。'
+            setWriteNotice(message)
+            setNotice(message)
+            return
+          }
+          if (result.error) {
+            setNotice('保存失败：' + result.error)
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          setNotice('已保存 ' + result.count + ' 条 cue')
+          await openProject({ dir })
+        } finally {
+          endAction('saveCues')
         }
-        setNotice('已保存 ' + result.count + ' 条 cue')
-        await openProject(detail)
       }
 
       const importCues = async () => {
@@ -1421,26 +1855,64 @@ window.__ModuleLoader__.load({
           setNotice('请先选择项目并填写字幕内容文件的绝对路径')
           return
         }
-        const result = await callApi('/import-cues', {
-          method: 'POST',
-          body: JSON.stringify({ dir: detail.dir, from: cueSource.trim() }),
-        })
-        setNotice(result.error ? '导入失败：' + result.error : '已导入字幕内容')
-        openProject(detail)
+        if (!beginAction('importCues')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        setWriteNotice('')
+        try {
+          let result
+          try {
+            result = await callApi('/import-cues', {
+              method: 'POST',
+              body: JSON.stringify({ dir, from: cueSource.trim(), baseRevision: detail.revision ?? null }),
+            })
+          } catch (error) {
+            setNotice('导入失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (result.code === 'CUES_CHANGED') {
+            const message = '导入已取消：项目字幕已被其他操作更新。请重新打开项目，确认最新内容后再导入。'
+            setWriteNotice(message)
+            setNotice(message)
+            return
+          }
+          if (result.error) {
+            setNotice('导入失败：' + result.error)
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          setNotice('已导入字幕内容')
+          await openProject({ dir })
+        } finally {
+          endAction('importCues')
+        }
       }
 
       const exportSrt = async (location) => {
-        if (!detail) return
-        const result = await callApi('/export', { method: 'POST', body: JSON.stringify({ dir: detail.dir, location }) })
-        if (result.error) {
-          setNotice('导出失败：' + result.error + (result.details ? '（' + result.details.join('; ') + '）' : ''))
-          return
+        if (!detail || !beginAction('exportSrt')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        try {
+          let result
+          try {
+            result = await callApi('/export', { method: 'POST', body: JSON.stringify({ dir, location }) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) setNotice('导出失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (result.error) {
+            setNotice('导出失败：' + result.error + (result.details ? '（' + result.details.join('; ') + '）' : ''))
+            return
+          }
+          const renamed = result.backup ? '；旧字幕改名为 ' + shortPath(result.backup) : ''
+          const where = location === 'video' ? '视频目录' : '项目目录'
+          setNotice('已导出 ' + result.stats.cues + ' 条字幕到' + where + '：' + shortPath(result.out) + renamed)
+          await openProject({ dir })
+          refresh()
+        } finally {
+          endAction('exportSrt')
         }
-        const renamed = result.backup ? '；旧字幕改名为 ' + shortPath(result.backup) : ''
-        const where = location === 'video' ? '视频目录' : '项目目录'
-        setNotice('已导出 ' + result.stats.cues + ' 条字幕到' + where + '：' + shortPath(result.out) + renamed)
-        openProject(detail)
-        refresh()
       }
 
       const currentSet = library.sets.find((set) => set.id === libSetId) || null
@@ -1658,13 +2130,19 @@ window.__ModuleLoader__.load({
                   { key: 'dir', style: { display: 'flex', gap: 6 } },
                   h('input', {
                     style: input,
-                    value: installDir,
+                    value: installDirDraft,
                     placeholder: '安装目录（默认 %LOCALAPPDATA%\\DshSubtitle）',
-                    onChange: (event) => setInstallDir(event.target.value),
+                    onChange: (event) => setInstallDirDraft(event.target.value),
+                    onBlur: (event) => commitInstallDir(event.target.value),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      commitInstallDir(event.currentTarget.value)
+                    },
                   }),
                   h(
                     B,
-                    { style: { ...button, flex: '0 0 auto' }, onClick: () => browseFor('dir', installDir) },
+                    { style: { ...button, flex: '0 0 auto' }, onClick: () => browseFor('dir', installDirDraft) },
                     '浏览',
                   ),
                 ),
@@ -1674,7 +2152,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked: withModel, onChange: (event) => setWithModel(event.target.checked) }),
                   '同时下载 Whisper 模型（约 1.5 GB）',
                 ),
-                h(B, { key: 'install', style: primary, onClick: install }, '安装 / 修复运行时'),
+                h(B, { key: 'install', style: primary, onClick: install, disabled: pendingActions.install }, '安装 / 修复运行时'),
                 h(
                   'div',
                   { key: 'migrate', style: { marginTop: 10, paddingTop: 8, borderTop: '1px solid ' + tokens.border } },
@@ -1692,7 +2170,7 @@ window.__ModuleLoader__.load({
                     placeholder: '目标目录，例如 %LOCALAPPDATA%\\DshSubtitle',
                     onChange: (event) => setMigrateTarget(event.target.value),
                   }),
-                  h(B, { style: { ...button, marginTop: 6 }, onClick: migrate }, '一键迁移'),
+                  h(B, { style: { ...button, marginTop: 6 }, onClick: migrate, disabled: pendingActions.migrate }, '一键迁移'),
                 ),
               ]
             : h('div', { style: code }, status && status.ready ? '已就绪，展开可安装、迁移或管理组件' : '未就绪，展开进行安装'),
@@ -1726,7 +2204,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { marginTop: 8 } },
-            h(B, { style: primary, onClick: transcribe }, '开始转写'),
+            h(B, { style: primary, onClick: transcribe, disabled: pendingActions.transcribe }, '开始转写'),
           ),
         ),
 
@@ -1881,12 +2359,9 @@ window.__ModuleLoader__.load({
               subtitle: detail.stats ? detail.stats.cues + ' 条 · 平均 ' + detail.stats.avgDuration + 's' : '',
               width: 'min(880px, 94vw)',
               height: '84vh',
-              onClose: () => {
-                setDetail(null)
-                setEditing(false)
-              },
+              onClose: closeProject,
               actions: [
-                h(B, { key: 'close', style: quietButton, onClick: () => { setDetail(null); setEditing(false) } }, '关闭'),
+                h(B, { key: 'close', style: quietButton, onClick: closeProject }, '关闭'),
               ],
               children: [
                 h(
@@ -1901,11 +2376,22 @@ window.__ModuleLoader__.load({
                 detail.errors && detail.errors.length
                   ? h('div', { key: 'errors', style: { ...code, color: tokens.danger, marginBottom: 8 } }, detail.errors.join('；'))
                   : null,
+                writeNotice
+                  ? h(
+                      'div',
+                      {
+                        key: 'write-notice',
+                        role: 'alert',
+                        style: { ...code, color: tokens.danger, marginBottom: 8, padding: 8, border: '1px solid ' + tokens.danger, borderRadius: 6 },
+                      },
+                      writeNotice,
+                    )
+                  : null,
                 h(
                   'div',
                   { key: 'toolbar', style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                  h(B, { style: primary, onClick: () => exportSrt() }, '导出字幕'),
-                  h(B, { style: button, onClick: () => exportSrt('video') }, '导出到视频目录'),
+                  h(B, { style: primary, onClick: () => exportSrt(), disabled: pendingActions.exportSrt }, '导出字幕'),
+                  h(B, { style: button, onClick: () => exportSrt('video'), disabled: pendingActions.exportSrt }, '导出到视频目录'),
                   h(B,
                     {
                       style: editing ? primary : button,
@@ -1918,10 +2404,10 @@ window.__ModuleLoader__.load({
                     editing ? '取消修改' : '逐条修改',
                   ),
                   editing
-                    ? h(B, { style: primary, onClick: saveEdits }, '保存修改')
+                    ? h(B, { style: primary, onClick: saveEdits, disabled: pendingActions.saveCues }, '保存修改')
                     : h(B, { style: button, onClick: () => openProject(detail) }, '刷新'),
                   editing ? h(B, { style: quietButton, onClick: resetTimes }, '全部恢复自动时间') : null,
-                  h(B, { style: button, onClick: () => setMergeDialog(true), disabled: editing }, '整理字幕'),
+                  h(B, { style: button, onClick: () => setMergeDialog(true), disabled: editing || translateBusy || pendingActions.tidy }, '整理字幕'),
                   h(B, { style: button, onClick: resplitNow, disabled: editing || translateBusy }, '智能拆分'),
                   h(B, { style: button, onClick: openQuality, disabled: !detail.cueList || detail.cueList.length === 0 }, '质量报告'),
                   h(B, { style: quietButton, onClick: () => setAudioDialog(true) }, '删除音频'),
@@ -1935,7 +2421,7 @@ window.__ModuleLoader__.load({
                         { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
                         h('div', { style: sectionTitle }, '自动翻译 · 第 ' + (reviewBatch ? reviewBatch.batch.replace('-', '–') : '…') + ' 句'),
                         h('span', { style: code }, llmRoute && llmRoute.active ? llmRoute.active.provider + '/' + llmRoute.active.model : '模型解析中…'),
-                        h(B, { style: medium, onClick: loadRoute }, '刷新模型'),
+                        h(B, { style: medium, onClick: () => loadRoute(detail.dir) }, '刷新模型'),
                       ),
                       llmRoute && llmRoute.providers && llmRoute.providers.length > 0
                         ? h(RouteSelect, {
@@ -1967,7 +2453,17 @@ window.__ModuleLoader__.load({
                           ? h(B, {
                               style: dangerButton,
                               onClick: async () => {
-                                await callApi('/job/cancel', { method: 'POST', body: JSON.stringify({ id: translateJobId }) })
+                                let result
+                                try {
+                                  result = await callApi('/job/cancel', { method: 'POST', body: JSON.stringify({ id: translateJobId }) })
+                                } catch (error) {
+                                  setNotice('取消请求失败：' + String(error && error.message ? error.message : error))
+                                  return
+                                }
+                                if (result.error || result.ok === false) {
+                                  setNotice('取消请求失败：' + (result.error || '任务已结束或不存在'))
+                                  return
+                                }
                                 setNotice('已请求取消翻译')
                               },
                             }, '停止翻译')
@@ -2022,7 +2518,7 @@ window.__ModuleLoader__.load({
                             h(
                               'div',
                               { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
-                              h(B, { style: button, onClick: saveFeedbackAndRetranslate, disabled: translateBusy }, '保存意见并重译本批'),
+                              h(B, { style: button, onClick: saveFeedbackAndRetranslate, disabled: translateBusy || pendingActions.saveFeedback }, '保存意见并重译本批'),
                               h(B, { style: small, onClick: () => { setFeedbackDraft({}); setBatchNote('') } }, '清空意见'),
                             ),
                           )
@@ -2047,7 +2543,7 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { style: { display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' } },
-                          h(B, { style: primary, onClick: applyReview, disabled: !reviewBatch || !reviewInput.trim() }, '应用本批'),
+                          h(B, { style: primary, onClick: applyReview, disabled: !reviewBatch || !reviewInput.trim() || pendingActions.applyReview }, '应用本批'),
                           h(
                             'label',
                             { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
@@ -2061,7 +2557,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { key: 'review-done', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
                       h('div', { style: { ...code, color: review && review.batches > 0 ? tokens.ok : tokens.muted, marginBottom: 8 } }, review && review.batches > 0 ? '已全部翻译完成，可以导出字幕了' : '还没有字幕内容，点上面的「自动翻译本批」开始'),
-                      h(B, { style: primary, onClick: exportSrt }, '导出字幕'),
+                      h(B, { style: primary, onClick: () => exportSrt(), disabled: pendingActions.exportSrt }, '导出字幕'),
                     ),
                 h('input', {
                   key: 'import',
@@ -2070,7 +2566,7 @@ window.__ModuleLoader__.load({
                   placeholder: '高级：从文件导入字幕内容（cues.json 绝对路径）',
                   onChange: (event) => setCueSource(event.target.value),
                 }),
-                h(B, { key: 'import-btn', style: { ...button, marginTop: 6 }, onClick: importCues }, '从文件导入'),
+                h(B, { key: 'import-btn', style: { ...button, marginTop: 6 }, onClick: importCues, disabled: pendingActions.importCues }, '从文件导入'),
                 editing
                   ? h(
                       'div',
@@ -2459,7 +2955,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { ...code, marginTop: 6 } }, '两步都保持连续覆盖；原文件会备份为 cues.json.bak，可在「逐条修改」里再调整。'),
               ),
               actions: [
-                h(B, { key: 'merge', style: primary, onClick: tidySubtitles }, '开始整理'),
+                h(B, { key: 'merge', style: primary, onClick: tidySubtitles, disabled: pendingActions.tidy }, '开始整理'),
                 h(B, { key: 'cancel', style: quietButton, onClick: () => setMergeDialog(false) }, '取消'),
               ],
             })
@@ -2729,7 +3225,7 @@ window.__ModuleLoader__.load({
                     : null,
                 ],
                 actions: [
-                  h(B, { key: 'install', style: primary, onClick: () => { setComponentDialog(''); install() } }, '重新安装'),
+                  h(B, { key: 'install', style: primary, onClick: () => { setComponentDialog(''); install() }, disabled: pendingActions.install }, '重新安装'),
                   component.status === 'missing'
                     ? h(B, { key: 'use', style: button, onClick: () => useComponentPath(component.name) }, '使用这个目录')
                     : null,
@@ -2879,6 +3375,3 @@ window.__ModuleLoader__.load({
     }
   },
 })
-
-
-

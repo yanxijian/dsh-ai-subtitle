@@ -1,6 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
+import { writeJsonAtomic, writeTextAtomic } from './src/atomic.js'
 import { Runtime } from './src/runtime.js'
 import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob, startJob } from './src/jobs.js'
@@ -8,6 +9,7 @@ import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
 import { resolveRoute, translateBatch, translateRemaining } from './src/llm.js'
 import { resplitAll } from './src/resplit.js'
+import { cuesFingerprint } from './src/revisions.js'
 import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
 import {
   applyBatch,
@@ -242,8 +244,7 @@ export function apply(ctx, config = {}) {
         const result = mergeShortCues(cues, asr.fragments)
         const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
         if (!check.ok) throw new Error('合并后字幕不连续：' + check.errors.slice(0, 3).join('；'))
-        copyFileSync(cuesPath, cuesPath + '.bak')
-        writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        writeJsonAtomic(cuesPath, result.cues, { indent: 1, backups: 3 })
         return `merged ${result.merged} pair(s): ${cues.length} cues -> ${result.cues.length} cues`
       }
       if (args.action === 'split') {
@@ -255,8 +256,7 @@ export function apply(ctx, config = {}) {
         const result = splitLongCues(cues, asr.fragments)
         const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
         if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
-        copyFileSync(cuesPath, cuesPath + '.bak')
-        writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
+        writeJsonAtomic(cuesPath, result.cues, { indent: 1, backups: 3 })
         return `split ${result.split} long cue(s): ${cues.length} cues -> ${result.cues.length} cues`
       }
       if (args.action === 'resplit') {
@@ -266,6 +266,7 @@ export function apply(ctx, config = {}) {
         const job = startJob('resplit', `智能拆分 ${args.project}`, async (current) => {
           const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
           const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
+          const baseRevision = cuesFingerprint(cues)
           const route = await resolveRoute(modelContext(), {
             provider: args.provider,
             model: args.model,
@@ -279,9 +280,12 @@ export function apply(ctx, config = {}) {
           if (current.signal.aborted) throw new Error('已取消')
           const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
           if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
-          copyFileSync(cuesPath, cuesPath + '.bak')
-          writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
-          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError }
+          const latest = JSON.parse(readFileSync(cuesPath, 'utf8'))
+          if (!Array.isArray(latest) || cuesFingerprint(latest) !== baseRevision) {
+            throw new Error('字幕在处理期间已被修改，已取消写回；请重新打开项目后再试')
+          }
+          writeJsonAtomic(cuesPath, result.cues, { indent: 1, backups: 3 })
+          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError, revision: cuesFingerprint(result.cues) }
         }, { projectDir: project })
         return `resplit job started: ${job.id}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
       }
@@ -361,7 +365,7 @@ export function apply(ctx, config = {}) {
       if (args.action === 'export') {
         const glossary = loadGlossary(glossaryFile)
         const csv = toCsv(glossary)
-        writeFileSync(csvFile, csv, 'utf8')
+        writeTextAtomic(csvFile, csv, { backups: 1 })
         const rows = glossary.terms.length + glossary.corrections.length
         return `wrote ${rows} row(s) to ${csvFile} (${glossary.terms.length} terms, ${glossary.corrections.length} corrections)`
       }

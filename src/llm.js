@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 import { feedbackForBatch } from './feedback.js'
 import { loadHints } from './hints.js'
 import { glossaryPath, loadGlossary, termsInText } from './glossary.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, salvageLines } from './review.js'
+import { cuesFingerprint } from './revisions.js'
 
 const SYSTEM_PROMPT = [
 '你是专业的日语视频字幕译者，为中文观众制作可直接使用的字幕。',
@@ -46,10 +48,10 @@ export function readSavedRoute(projectDir) {
 }
 
 export function saveRoute(projectDir, route) {
-  writeFileSync(
+  writeJsonAtomic(
     routeFile(projectDir),
-    JSON.stringify({ provider: route.provider, model: route.model, at: new Date().toISOString() }, null, 2) + '\n',
-    'utf8',
+    { provider: route.provider, model: route.model, at: new Date().toISOString() },
+    { indent: 2, backups: 1 },
   )
 }
 
@@ -247,10 +249,19 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
     return { done: true, message: '所有批次都已翻译' }
   }
 
+  const baseFingerprint = cuesFingerprint(
+    cues.filter((cue) => Number(cue.to) >= batch.from && Number(cue.from) <= batch.to),
+  )
   const feedback = feedbackForBatch(projectDir, batch.id)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
   const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode)
-  const check = (candidate) => applyBatch(projectDir, { batch: batch.id, lines: candidate, dryRun: true, preserveRanges: true })
+  const check = (candidate) => applyBatch(projectDir, {
+    batch: batch.id,
+    lines: candidate,
+    dryRun: true,
+    preserveRanges: true,
+    expectedFingerprint: baseFingerprint,
+  })
 
   const ask = async (text) => {
     let raw
@@ -281,6 +292,7 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
   try {
     preview = check(lines)
   } catch (error) {
+    if (error && error.code === 'CUES_CHANGED') throw error
     const reason = String(error && error.message ? error.message : error)
     const retryPrompt = `${prompt}
 
@@ -292,14 +304,19 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
   }
 
   saveRoute(projectDir, route)
-  return { batch, lines, route, feedback: feedback.length, preview }
+  return { batch, lines, route, feedback: feedback.length, preview, baseFingerprint }
 }
 
 /** Translate one batch and write it immediately (used by the single-batch tool). */
 export async function translateBatch(ctx, projectDir, options = {}) {
   const prepared = await prepareBatchLines(ctx, projectDir, options)
   if (prepared.done) return prepared
-  const applied = applyBatch(projectDir, { batch: prepared.batch.id, lines: prepared.lines, preserveRanges: true })
+  const applied = applyBatch(projectDir, {
+    batch: prepared.batch.id,
+    lines: prepared.lines,
+    preserveRanges: true,
+    expectedFingerprint: prepared.baseFingerprint,
+  })
   return { ...applied, route: `${prepared.route.provider}/${prepared.route.model}`, feedback: prepared.feedback }
 }
 
@@ -322,7 +339,12 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
   const flush = () => {
     while (applySlot < pending.length && results[applySlot]) {
       const item = results[applySlot]
-      applyBatch(projectDir, { batch: item.batch.id, lines: item.lines, preserveRanges: true })
+      applyBatch(projectDir, {
+        batch: item.batch.id,
+        lines: item.lines,
+        preserveRanges: true,
+        expectedFingerprint: item.baseFingerprint,
+      })
       done.push(item.batch.id)
       if (options.onProgress) options.onProgress(done.length, item.batch.id)
       results[applySlot] = null

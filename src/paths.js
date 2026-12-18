@@ -1,7 +1,8 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { writeJsonAtomic } from './atomic.js'
 
 export function defaultRoot() {
   const base = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
@@ -26,7 +27,7 @@ export function resolveDefaultRoot() {
 
 export function writePointer(root) {
   try {
-    writeFileSync(pointerPath(), JSON.stringify({ root, updatedAt: new Date().toISOString() }, null, 1), 'utf8')
+    writeJsonAtomic(pointerPath(), { root, updatedAt: new Date().toISOString() }, { indent: 1, backups: 0 })
   } catch {
     // a read-only LOCALAPPDATA should not fail a migration
   }
@@ -80,7 +81,7 @@ export function readState(L) {
 
 export function writeState(L, patch) {
   const next = { ...readState(L), ...patch }
-  writeFileSync(L.state, JSON.stringify(next, null, 2), 'utf8')
+  writeJsonAtomic(L.state, next, { indent: 2, backups: 1 })
   return next
 }
 

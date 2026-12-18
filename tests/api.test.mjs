@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { registerApi } from '../src/api.js'
@@ -137,6 +137,148 @@ describe('subtitle panel routes', () => {
       const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
       assert.equal(saved.length, 1)
       assert.equal(saved[0].jp, jp)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+})
+
+describe('project-write revision guards', () => {
+  it('rejects a stale save and accepts the same edit with the current revision', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(2),
+      cues: [
+        { from: 1, to: 1, jp: '発話1', zh: '译文一' },
+        { from: 2, to: 2, jp: '発話2', zh: '译文二' },
+      ],
+    })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const detail = await call('GET', '/project?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(detail.status, 200)
+      assert.equal(typeof detail.body.revision, 'string')
+      const current = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
+      current[0].zh = '新译文'
+      const saved = await call('POST', '/save-cues', { dir: fixture.dir, cues: current, baseRevision: detail.body.revision })
+      assert.equal(saved.status, 200, saved.text)
+      assert.ok(saved.body.revision && saved.body.revision !== detail.body.revision)
+      assert.equal(JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))[0].zh, '新译文')
+
+      const staleCues = current.map((cue) => ({ ...cue }))
+      staleCues[0].zh = '旧编辑'
+      const stale = await call('POST', '/save-cues', { dir: fixture.dir, cues: staleCues, baseRevision: detail.body.revision })
+      assert.equal(stale.status, 409)
+      assert.equal(stale.body.code, 'CUES_CHANGED')
+      assert.equal(JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))[0].zh, '新译文')
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('validates an imported cue file before replacing cues.json', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(3),
+      cues: [
+        { from: 1, to: 1, jp: '発話1', zh: '译文一' },
+        { from: 2, to: 3, jp: '発話2発話3', zh: '译文二三' },
+      ],
+    })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const before = readFileSync(join(fixture.dir, 'cues.json'), 'utf8')
+      const detail = await call('GET', '/project?dir=' + encodeURIComponent(fixture.dir))
+      const bad = join(fixture.root, 'bad-cues.json')
+      writeFileSync(bad, JSON.stringify([{ from: 2, to: 3, jp: '発話2発話3', zh: '译文二三' }]), 'utf8')
+      const rejected = await call('POST', '/import-cues', { dir: fixture.dir, from: bad, baseRevision: detail.body.revision })
+      assert.equal(rejected.status, 400)
+      assert.ok(rejected.body.details && rejected.body.details.length > 0)
+      assert.equal(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'), before)
+
+      const good = join(fixture.root, 'good-cues.json')
+      writeFileSync(good, JSON.stringify([{ from: 1, to: 3, jp: '発話1発話2発話3', zh: '新译文' }]), 'utf8')
+      const accepted = await call('POST', '/import-cues', { dir: fixture.dir, from: good, baseRevision: detail.body.revision })
+      assert.equal(accepted.status, 200, accepted.text)
+      assert.equal(accepted.body.count, 1)
+      const stale = await call('POST', '/import-cues', { dir: fixture.dir, from: good, baseRevision: detail.body.revision })
+      assert.equal(stale.status, 409)
+      assert.equal(stale.body.code, 'CUES_CHANGED')
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('does not overwrite cues when a manual edit lands during smart split', async () => {
+    const jp = 'あ'.repeat(30)
+    const zh = '字'.repeat(30)
+    const fixture = projectFixture({
+      fragments: [{ start: 0, end: 12, text: jp }],
+      cues: [{ from: 1, to: 1, jp, zh }],
+    })
+    try {
+      const cuesPath = join(fixture.dir, 'cues.json')
+      const changed = JSON.stringify([{ from: 1, to: 1, jp, zh: '人工改过' }], null, 1) + '\n'
+      const reply = `1|${'あ'.repeat(15)}|${'字'.repeat(15)}\n2|${'あ'.repeat(15)}|${'字'.repeat(15)}`
+      const model = fakeModel(() => {
+        writeFileSync(cuesPath, changed, 'utf8')
+        return reply
+      })
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: model.ctx })
+      const response = await call('POST', '/review/resplit', { dir: fixture.dir })
+      const job = getJob(response.body.jobId)
+      await job.promise
+      assert.equal(job.status, 'failed')
+      assert.match(job.error, /已被修改/)
+      assert.equal(readFileSync(cuesPath, 'utf8'), changed)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('refuses moving projects into their own subtree or ancestor', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(1), cues: [] })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const child = join(fixture.projects, 'nested')
+      const nested = await call('POST', '/settings/projects', { dir: child, move: true })
+      assert.equal(nested.status, 400)
+      assert.match(nested.body.error, /不能位于当前项目目录内/)
+      assert.equal(existsSync(child), false)
+      const ancestor = await call('POST', '/settings/projects', { dir: fixture.root, move: true })
+      assert.equal(ancestor.status, 400)
+      assert.match(ancestor.body.error, /不能包含当前项目目录/)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('restores the saved per-project model route when dir is supplied', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(1),
+      cues: [{ from: 1, to: 1, jp: '発話1', zh: '译文一' }],
+    })
+    try {
+      writeFileSync(
+        join(fixture.dir, 'translate.json'),
+        JSON.stringify({ provider: 'saved-provider', model: 'saved-model' }),
+        'utf8',
+      )
+      const scoped = {
+        llm: {
+          listProviders() {
+            return [
+              { id: 'saved-provider', name: 'Saved provider' },
+              { id: 'other-account', name: 'Other Account' },
+            ]
+          },
+          async listModels(provider) {
+            return [{ id: provider === 'saved-provider' ? 'saved-model' : 'other-model' }]
+          },
+        },
+      }
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: scoped })
+      const response = await call('GET', '/llm/route?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(response.status, 200, response.text)
+      assert.deepEqual(response.body.active, { provider: 'saved-provider', model: 'saved-model' })
     } finally {
       fixture.cleanup()
     }

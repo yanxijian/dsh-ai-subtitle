@@ -1,8 +1,10 @@
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 import { describeCoverageErrors, validateCues } from './cues.js'
 import { normalizeTerminal } from './punct.js'
 import { applyCorrections, checkTerms, glossaryPath, loadGlossary, termsInText } from './glossary.js'
+import { CuesChangedError, cuesFingerprint } from './revisions.js'
 
 export const MAX_FRAGMENTS = 60
 export const MAX_CHARS = 1500
@@ -246,21 +248,23 @@ export function loadProject(projectDir) {
   return { asr, cues, fragments: asr.fragments, asrPath, cuesPath }
 }
 
-function writeAtomic(path, cues) {
-  if (existsSync(path)) copyFileSync(path, path + '.bak')
-  const temp = path + '.tmp'
-  writeFileSync(temp, JSON.stringify(cues, null, 1), 'utf8')
-  renameSync(temp, path)
-}
-
 export function applyBatch(projectDir, options = {}) {
   const { cues, fragments, cuesPath } = loadProject(projectDir)
   const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
   const batches = planBatches(fragments, cues, options)
   const batch = batches.find((item) => item.id === options.batch)
   if (!batch) {
+    if (options.expectedFingerprint) {
+      throw new CuesChangedError('这一批字幕在模型处理期间已被修改或断句已变，请重新翻译该批次')
+    }
     const ids = batches.map((item) => item.id)
     throw new Error(`没有这个批次：${options.batch}；可用的是 ${ids.slice(0, 8).join(', ')}${ids.length > 8 ? '…' : ''}`)
+  }
+  if (options.expectedFingerprint) {
+    const overlapping = cues.filter((cue) => Number(cue.to) >= batch.from && Number(cue.from) <= batch.to)
+    if (cuesFingerprint(overlapping) !== options.expectedFingerprint) {
+      throw new CuesChangedError('这一批字幕在模型处理期间已被修改，已放弃写入；请重新翻译该批次')
+    }
   }
 
   const parsed = parseLines(options.lines)
@@ -314,7 +318,7 @@ export function applyBatch(projectDir, options = {}) {
   if (!options.dryRun) {
     const coverage = validateCues(merged, fragments.length, { requireFull: false })
     if (!coverage.ok) throw new Error('字幕内容不连续：' + describeCoverageErrors(coverage.errors).slice(0, 5).join('；'))
-    writeAtomic(cuesPath, merged)
+    writeJsonAtomic(cuesPath, merged, { indent: 1, backups: 3 })
   }
   return {
     batch: batch.id,

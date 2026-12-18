@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { applyBatch, validateBatch } from '../src/review.js'
-import { translateBatch } from '../src/llm.js'
+import { translateBatch, translateRemaining } from '../src/llm.js'
 import { fakeModel, fragmentsFor, projectFixture } from './helpers.mjs'
 
 describe('automatic translation keeps the cue plan', () => {
@@ -82,6 +82,65 @@ describe('automatic translation keeps the cue plan', () => {
         }),
         /必须保留 <skip>/,
       )
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('refuses to overwrite cues changed while the model was running', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(2),
+      cues: [
+        { from: 1, to: 1, jp: '発話1', zh: '' },
+        { from: 2, to: 2, jp: '発話2', zh: '' },
+      ],
+    })
+    try {
+      const cuesPath = join(fixture.dir, 'cues.json')
+      const changed = JSON.stringify([
+        { from: 1, to: 1, jp: '発話1', zh: '人工改过1' },
+        { from: 2, to: 2, jp: '発話2', zh: '人工改过2' },
+      ], null, 1) + '\n'
+      const model = fakeModel(() => {
+        writeFileSync(cuesPath, changed, 'utf8')
+        return '1|発話1|甲\n2|発話2|乙'
+      })
+      await assert.rejects(
+        () => translateBatch(model.ctx, fixture.dir),
+        (error) => error.code === 'CUES_CHANGED',
+      )
+      assert.equal(model.calls.length, 1, 'a stale snapshot is not retried with fresh cues')
+      assert.equal(readFileSync(cuesPath, 'utf8'), changed)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('allows concurrent batches of the same job while keeping their snapshots valid', async () => {
+    const fragments = Array.from({ length: 61 }, (_, index) => ({
+      start: index,
+      end: index + 1,
+      text: '発話' + (index + 1),
+    }))
+    const fixture = projectFixture({ fragments })
+    try {
+      const model = fakeModel((request) => {
+        const prompt = request.messages[0].content[0].text
+        const block = prompt.split('待翻译：\n')[1] || ''
+        return block
+          .split('\n')
+          .filter((line) => /^\d/.test(line))
+          .map((line) => {
+            const [range, jp] = line.split('|')
+            return `${range}|${jp}|译${range}`
+          })
+          .join('\n')
+      })
+      const result = await translateRemaining(model.ctx, fixture.dir, { concurrency: 2 })
+      assert.equal(result.batches.length, 2)
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
+      assert.equal(saved.length, 61)
+      assert.ok(saved.every((cue) => cue.zh.startsWith('译')))
     } finally {
       fixture.cleanup()
     }

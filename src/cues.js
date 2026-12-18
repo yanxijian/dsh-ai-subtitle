@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs'
-
+import { readFileSync } from 'node:fs'
+import { writeTextAtomic } from './atomic.js'
 import { endsWithQuestion, normalizeTerminal } from './punct.js'
 
 export function loadCues(paths) {
@@ -266,7 +266,7 @@ export function toSrt(rows) {
 }
 
 export function writeSrt(path, rows) {
-  writeFileSync(path, '\uFEFF' + toSrt(rows), 'utf8')
+  writeTextAtomic(path, '\uFEFF' + toSrt(rows), { backups: 1 })
 }
 
 /**

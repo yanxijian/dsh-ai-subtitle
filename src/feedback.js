@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeJsonAtomic } from './atomic.js'
 
 /**
  * feedback.json keeps the user's notes for the model:
@@ -35,7 +36,7 @@ export function saveFeedback(projectDir, { batch, range, note }) {
   const entry = { batch, range: range || '', note: String(note).trim(), at: new Date().toISOString() }
   if (target >= 0) items[target] = entry
   else items.push(entry)
-  writeFileSync(feedbackPath(projectDir), JSON.stringify({ version: 1, items }, null, 2) + '\n', 'utf8')
+  writeJsonAtomic(feedbackPath(projectDir), { version: 1, items }, { indent: 2, backups: 1 })
   return entry
 }
 
@@ -46,7 +47,7 @@ export function clearFeedback(projectDir, filter = {}) {
     if (filter.range && (item.range || '') !== filter.range) return true
     return false
   })
-  writeFileSync(feedbackPath(projectDir), JSON.stringify({ version: 1, items: kept }, null, 2) + '\n', 'utf8')
+  writeJsonAtomic(feedbackPath(projectDir), { version: 1, items: kept }, { indent: 2, backups: 1 })
   return items.length - kept.length
 }
 
