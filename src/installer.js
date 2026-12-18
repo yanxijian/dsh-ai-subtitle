@@ -1,16 +1,56 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { basename, dirname, join, resolve } from 'node:path'
+import { execFileSync, spawn } from 'node:child_process'
+import { homedir } from 'node:os'
 import { download } from './download.js'
 import { FFMPEG_GYAN, FFMPEG_NPM, FFPROBE_NPM, PY_HUAWEI, PY_PYTHON, chooseSources, hfEndpoint, pypiIndexes } from './sources.js'
 import { ensureDirs, readState, writeState } from './paths.js'
+import { abortError, isAbortError, throwIfAborted } from './jobs.js'
 
 const PY_VERSION = '3.12.10'
 const TORCH_INDEX = 'https://download.pytorch.org/whl/cu128'
 
 export const DEFAULT_MODEL = 'kotoba-tech/kotoba-whisper-v2.0'
 
+function terminateTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform !== 'win32') {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // the process may already be gone
+    }
+    return
+  }
+  let killer
+  try {
+    killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+  } catch {
+    child.kill()
+    return
+  }
+  killer.on('error', () => {
+    try {
+      child.kill()
+    } catch {
+      // the process may already be gone
+    }
+  })
+  killer.on('exit', (code) => {
+    if (code !== 0 && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // the process may already be gone
+      }
+    }
+  })
+}
+
 export function run(command, args, options = {}) {
+  const signal = options.signal
+  if (signal && signal.aborted) return Promise.reject(abortError(signal))
+
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
@@ -20,6 +60,21 @@ export function run(command, args, options = {}) {
     })
     let stdout = ''
     let stderr = ''
+    let settled = false
+    let aborted = false
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort)
+    }
+    const finish = (callback, value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      callback(value)
+    }
+    const onAbort = () => {
+      aborted = true
+      terminateTree(child)
+    }
     child.stdout.on('data', (chunk) => {
       const value = String(chunk)
       stdout += value
@@ -30,31 +85,28 @@ export function run(command, args, options = {}) {
       stderr += value
       if (options.onLine) for (const line of value.split(/\r?\n/)) if (line.trim()) options.onLine(line.trim())
     })
-    child.on('error', reject)
-    child.on('close', (code) => resolve({ code: code ?? 0, stdout, stderr }))
-    if (options.signal) {
-      options.signal.addEventListener(
-        'abort',
-        () => {
-          // The venv launcher spawns the real interpreter; kill the tree.
-          try {
-            spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          } catch {
-            child.kill()
-          }
-        },
-        { once: true },
-      )
-    }
+    child.on('error', (error) => {
+      finish(reject, aborted || (signal && signal.aborted) ? abortError(signal) : error)
+    })
+    child.on('close', (code, terminationSignal) => {
+      if (aborted || (signal && signal.aborted)) {
+        finish(reject, abortError(signal))
+        return
+      }
+      finish(resolve, { code: code ?? (terminationSignal ? 1 : 0), stdout, stderr, signal: terminationSignal || null })
+    })
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
 async function downloadFirst(urls, dest, onProgress, signal) {
   let lastError
   for (const url of urls) {
+    throwIfAborted(signal)
     try {
       return await download(url, dest, onProgress, signal)
     } catch (error) {
+      if ((signal && signal.aborted) || isAbortError(error)) throw abortError(signal)
       lastError = error
       onProgress(0, `${basename(url)} failed, trying next source`)
     }
@@ -62,16 +114,17 @@ async function downloadFirst(urls, dest, onProgress, signal) {
   throw lastError || new Error('no download source available')
 }
 
-async function extractArchive(archive, dest) {
+async function extractArchive(archive, dest, signal) {
+  throwIfAborted(signal)
   mkdirSync(dest, { recursive: true })
-  const viaTar = await run('tar', ['-xf', archive, '-C', dest])
+  const viaTar = await run('tar', ['-xf', archive, '-C', dest], { signal })
   if (viaTar.code === 0) return
   const escapedZip = archive.replace(/'/g, "''")
   const escapedDest = dest.replace(/'/g, "''")
   const viaPowerShell = await run('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-Command',
     `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDest}' -Force`,
-  ])
+  ], { signal })
   if (viaPowerShell.code !== 0) throw new Error(`failed to extract ${basename(archive)}: ${viaPowerShell.stderr || viaTar.stderr}`)
 }
 
@@ -114,12 +167,152 @@ function withWeights(steps, job) {
   return steps
 }
 
+const PYTHON_PROBE = [
+  'import json, struct, sys',
+  'print(json.dumps({',
+  '  "version": ".".join(map(str, sys.version_info[:3])),',
+  '  "bits": struct.calcsize("P") * 8,',
+  '  "prefix": sys.prefix,',
+  '  "executable": sys.executable,',
+  '}))',
+].join('\n')
+
+/** Parse the `reg query` output for HKCU PythonCore 3.12 (PEP 514). */
+export function parsePerUserPython312Registration(output) {
+  const values = {}
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const match = /^\s*(.+?)\s+REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/.exec(line)
+    if (!match) continue
+    values[match[1].trim()] = match[2].trim().replace(/^"(.*)"$/, '$1')
+  }
+  const installPath = values['(Default)'] || values['(默认)'] || ''
+  return {
+    installPath,
+    executablePath: values.ExecutablePath || (installPath ? join(installPath, 'python.exe') : ''),
+    sysVersion: values.SysVersion || '',
+    sysArchitecture: values.SysArchitecture || '',
+    version: values.Version || '',
+  }
+}
+
+/** A compatible interpreter is any 64-bit CPython in the 3.12 feature band. */
+export function isCompatiblePython312(info) {
+  return Boolean(info && info.bits === 64 && /^3\.12\.\d+$/.test(String(info.version || '')))
+}
+
+export function defaultPerUserPython312(env = process.env) {
+  const base = env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+  return base ? join(base, 'Programs', 'Python', 'Python312', 'python.exe') : ''
+}
+
+function queryPerUserPython312Registration() {
+  if (process.platform !== 'win32') return ''
+  try {
+    return execFileSync('reg.exe', ['query', 'HKCU\\Software\\Python\\PythonCore\\3.12', '/s'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    // No per-user registration for this feature band.
+    return ''
+  }
+}
+
+async function probePythonExecutable(executable, signal) {
+  const result = await run(executable, ['-c', PYTHON_PROBE], { signal })
+  if (result.code !== 0) return { ok: false, error: (result.stderr || result.stdout || 'probe failed').trim().slice(-240) }
+  const line = result.stdout.trim().split(/\r?\n/).filter(Boolean).pop()
+  try {
+    return { ok: true, ...JSON.parse(line) }
+  } catch {
+    return { ok: false, error: 'unrecognized Python probe output' }
+  }
+}
+
+/**
+ * Inspect the registered/default per-user Python 3.12 without changing it.
+ * Probing the interpreter is authoritative; registry metadata is only a hint.
+ */
+export async function findPerUserPython312(options = {}) {
+  const env = options.env || process.env
+  const query = options.queryRegistration || queryPerUserPython312Registration
+  const probe = options.probeInterpreter || probePythonExecutable
+  const signal = options.signal
+  const candidates = []
+  const registration = parsePerUserPython312Registration(query())
+  if (registration.executablePath) candidates.push({ executable: registration.executablePath, registered: true })
+  const fallback = defaultPerUserPython312(env)
+  if (fallback) candidates.push({ executable: fallback, registered: false })
+
+  const seen = new Set()
+  const usable = []
+  const unusable = []
+  for (const candidate of candidates) {
+    throwIfAborted(signal)
+    const executable = resolve(candidate.executable)
+    const key = process.platform === 'win32' ? executable.toLowerCase() : executable
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (!existsSync(executable)) {
+      if (candidate.registered) unusable.push({ executable, reason: 'registered interpreter was not found' })
+      continue
+    }
+    let info
+    try {
+      info = await probe(executable, signal)
+    } catch (error) {
+      if ((signal && signal.aborted) || isAbortError(error)) throw abortError(signal)
+      info = { ok: false, error: String((error && error.message) || error) }
+    }
+    if (info && info.ok !== false && isCompatiblePython312(info)) {
+      usable.push({ ...info, executable: info.executable || executable })
+    } else {
+      const found = info && info.version ? `${info.version}, ${info.bits || '?'} bit` : (info && info.error) || 'unrecognized interpreter'
+      unusable.push({ executable, reason: found })
+    }
+  }
+  return { usable, unusable }
+}
+
+export function pythonConflictMessage(unusable) {
+  const details = unusable.map((item) => `${item.executable} (${item.reason})`).join('; ')
+  return [
+    'Refusing to run the Python 3.12 installer because an existing per-user Python installation could not be verified as 64-bit Python 3.12.',
+    details,
+    'Repair or remove that interpreter, or set overrides.python to a working 64-bit Python 3.12 directory, then retry.',
+  ].join(' ')
+}
+
+/** Decide whether installing CPython is safe, without touching any existing interpreter. */
+export async function chooseExistingPython312(options = {}) {
+  const found = await findPerUserPython312(options)
+  if (found.usable.length > 0) {
+    const chosen = found.usable[0]
+    return { action: 'adopt', executable: chosen.executable, directory: dirname(chosen.executable), version: chosen.version }
+  }
+  if (found.unusable.length > 0) return { action: 'fail', message: pythonConflictMessage(found.unusable), unusable: found.unusable }
+  return { action: 'install' }
+}
+
+/** Persist an adopted interpreter so later runs use the same Python deliberately. */
+export function persistPythonAdoption(L, executable) {
+  const target = resolve(executable)
+  const directory = dirname(target)
+  writeState(L, { overrides: { ...(readState(L).overrides || {}), python: directory } })
+  L.pythonExe = target
+  return directory
+}
+
 export async function installRuntime(L, options, job, signal) {
+  throwIfAborted(signal)
   ensureDirs(L)
   const log = (line) => job.note(line)
 
   job.note('== measuring download sources')
-  const sources = await chooseSources(L, log)
+  const sources = await chooseSources(L, log, { signal })
+  throwIfAborted(signal)
   const pipIndex = pypiIndexes(sources)[0]
 
   const steps = [
@@ -142,7 +335,7 @@ export async function installRuntime(L, options, job, signal) {
             await download(item.url, tgz, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${item.name} ${(received / 1048576).toFixed(1)} MB`), signal)
             const unpack = join(L.cache, `unpack-${item.name}`)
             rmSync(unpack, { recursive: true, force: true })
-            await extractArchive(tgz, unpack)
+            await extractArchive(tgz, unpack, signal)
             const found = findFile(unpack, item.name)
             if (!found) throw new Error(`${item.name} not found in ${basename(item.url)}`)
             copyFileSync(found, item.dest)
@@ -156,7 +349,7 @@ export async function installRuntime(L, options, job, signal) {
           await download(FFMPEG_GYAN, zip, (received, total) => onSub(total ? (received / total) * 0.9 : 0, `${(received / 1048576).toFixed(1)} MB`), signal)
           const unpack = join(L.cache, 'ffmpeg-unpack')
           rmSync(unpack, { recursive: true, force: true })
-          await extractArchive(zip, unpack)
+          await extractArchive(zip, unpack, signal)
           for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
             const found = findFile(unpack, name)
             if (!found) throw new Error(`${name} not found in ffmpeg archive`)
@@ -188,6 +381,14 @@ export async function installRuntime(L, options, job, signal) {
       weight: 12,
       async run(onSub) {
         if (existsSync(L.pythonExe)) return log('python already present')
+        const existing = await chooseExistingPython312({ signal })
+        if (existing.action === 'adopt') {
+          persistPythonAdoption(L, existing.executable)
+          log(`using the existing per-user Python ${existing.version || ''} at ${existing.executable}`)
+          return
+        }
+        if (existing.action === 'fail') throw new Error(existing.message)
+        throwIfAborted(signal)
         const installer = join(L.cache, `python-${PY_VERSION}-amd64.exe`)
         if (!existsSync(installer)) {
           await downloadFirst([sources.python === 'huaweicloud' ? PY_HUAWEI : PY_PYTHON, sources.python === 'huaweicloud' ? PY_PYTHON : PY_HUAWEI], installer, (received, total) => onSub(total ? received / total : 0, `${(received / 1048576).toFixed(1)} MB`), signal)
@@ -225,7 +426,7 @@ export async function installRuntime(L, options, job, signal) {
       weight: 4,
       async run() {
         if (existsSync(L.venvPython)) return log('venv already present')
-        const result = await run(L.pythonExe, ['-m', 'venv', L.venv], { onLine: log })
+        const result = await run(L.pythonExe, ['-m', 'venv', L.venv], { onLine: log, signal })
         if (result.code !== 0) throw new Error(`venv creation failed: ${result.stderr.slice(-400)}`)
         log('venv created')
       },
@@ -237,12 +438,12 @@ export async function installRuntime(L, options, job, signal) {
     label: 'installing PyTorch (CUDA 12.8)',
     weight: 55,
     async run(onSub) {
-      const probe = await run(L.venvPython, ['-c', 'import torch;print(torch.version.cuda or "")'])
+      const probe = await run(L.venvPython, ['-c', 'import torch;print(torch.version.cuda or "")'], { signal })
       const hasCudaBuild = probe.code === 0 && probe.stdout.trim().startsWith('12')
       if (hasCudaBuild) return log(`torch already installed (CUDA ${probe.stdout.trim()})`)
       if (probe.code === 0) {
         log('an existing torch build without CUDA was found; replacing it')
-        await run(L.venvPython, ['-m', 'pip', 'uninstall', '-y', 'torch'], { onLine: log })
+        await run(L.venvPython, ['-m', 'pip', 'uninstall', '-y', 'torch'], { onLine: log, signal })
       }
 
       // torch's dependencies come from the package mirror; torch itself must come
@@ -285,7 +486,7 @@ export async function installRuntime(L, options, job, signal) {
     weight: 5,
     async run() {
       const code = 'import json,torch;info={"torch":torch.__version__,"cuda":torch.cuda.is_available()};info["device"]=torch.cuda.get_device_name(0) if info["cuda"] else None;print(json.dumps(info))'
-      const probe = await run(L.venvPython, ['-c', code])
+      const probe = await run(L.venvPython, ['-c', code], { signal })
       if (probe.code !== 0) throw new Error(`torch probe failed: ${probe.stderr.slice(-400)}`)
       log(`probe: ${probe.stdout.trim()}`)
       writeState(L, { backend: 'torch', torchProbe: probe.stdout.trim(), installedAt: new Date().toISOString() })
@@ -314,8 +515,10 @@ export async function installRuntime(L, options, job, signal) {
   }
 
   for (const step of withWeights(steps, job)) {
+    throwIfAborted(signal)
     job.note(`== ${step.id}: ${step.label}`)
     await step.run()
+    throwIfAborted(signal)
   }
 
   writeState(L, { installedAt: new Date().toISOString(), backend: 'torch' })

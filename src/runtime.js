@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { DEFAULT_MODEL, hfEnv, installRuntime, run } from './installer.js'
 import { defaultProjectsDir, ensureDirs, layout, packageDir, readState, resolveDefaultRoot, writePointer, writeState } from './paths.js'
@@ -10,6 +10,78 @@ import { startJob } from './jobs.js'
 const STAMP = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
 const MARKER = 'runtime.json'
 const MANAGED_BY = 'dsh-ai-subtitle'
+const activeMutations = new Map()
+
+function rootKey(root) {
+  const normalized = resolve(String(root || ''))
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+function assertRuntimeIdle(root) {
+  const active = activeMutations.get(rootKey(root))
+  if (active) throw new Error('该运行时目录正在执行其他安装或修复任务，请等待完成或取消后再试')
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Rebase a path only when it is the old root or a descendant of it. */
+export function rebasePath(value, fromRoot, toRoot) {
+  if (typeof value !== 'string' || !value || !isAbsolute(value)) return value
+  const source = resolve(fromRoot)
+  const dest = resolve(toRoot)
+  const rel = relative(source, resolve(value))
+  if (rel === '') return dest
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return value
+  return join(dest, rel)
+}
+
+function rebaseEmbeddedRoots(text, fromRoot, toRoot) {
+  const source = resolve(fromRoot).replace(/[\\/]+$/, '')
+  if (!source) return text
+  const pattern = source.split(/[\\/]+/).map(escapeRegExp).join('[\\\\/]+')
+  const expression = new RegExp(`${pattern}(?=$|[\\\\/\\s"'])`, process.platform === 'win32' ? 'gi' : 'g')
+  return text.replace(expression, () => resolve(toRoot))
+}
+
+/** Rewrite path-bearing pyvenv.cfg values while preserving all other lines. */
+export function rebasePyvenvConfig(text, fromRoot, toRoot) {
+  return String(text).replace(/[^\r\n]+/g, (line) => {
+    const match = /^(\s*([^=]+?)\s*=\s*)(.*)$/.exec(line)
+    if (!match) return line
+    const key = match[2].trim().toLowerCase()
+    if (key === 'home' || key === 'executable') return match[1] + rebasePath(match[3].trim(), fromRoot, toRoot)
+    if (key === 'command') return match[1] + rebaseEmbeddedRoots(match[3], fromRoot, toRoot)
+    return line
+  })
+}
+
+/** Rebase runtime-managed paths in persisted state; external paths stay untouched. */
+export function rebaseStatePaths(state, fromRoot, toRoot) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return state
+  const next = { ...state }
+  if (typeof next.projectsDir === 'string') next.projectsDir = rebasePath(next.projectsDir, fromRoot, toRoot)
+  if (next.overrides && typeof next.overrides === 'object' && !Array.isArray(next.overrides)) {
+    next.overrides = Object.fromEntries(
+      Object.entries(next.overrides).map(([name, value]) => [name, rebasePath(value, fromRoot, toRoot)]),
+    )
+  }
+  if (typeof next.lastProject === 'string' && next.lastProject) {
+    const absolute = isAbsolute(next.lastProject) ? next.lastProject : resolve(fromRoot, next.lastProject)
+    const moved = rebasePath(absolute, fromRoot, toRoot)
+    next.lastProject = isAbsolute(next.lastProject) ? moved : relative(resolve(toRoot), resolve(moved))
+  }
+  return next
+}
+
+export function rebaseRegistryProjects(registry, fromRoot, toRoot) {
+  const projects = {}
+  for (const [dir, value] of Object.entries((registry && registry.projects) || {})) {
+    projects[rebasePath(dir, fromRoot, toRoot)] = value
+  }
+  return { version: 1, projects }
+}
 
 /** Components in display order: general-purpose tooling first. */
 const ORDER = ['python', 'python-venv', 'ffmpeg', 'torch', 'transformers', 'model-cache']
@@ -144,7 +216,7 @@ export class Runtime {
       let status = 'missing'
       let path = managedPath
       if (overridePath) {
-        status = 'external'
+        status = existsSync(overridePath) ? 'external' : 'missing'
         path = overridePath
       } else if (managedPath && existsSync(managedPath)) {
         status = owns ? 'managed' : 'external'
@@ -163,12 +235,14 @@ export class Runtime {
       }
     }
 
+    const managedVenvLib = join(layout(this.L.root).venv, 'Lib', 'site-packages')
+    const overrideVenvLib = overrides['python-venv'] && join(overrides['python-venv'], 'Lib', 'site-packages')
     const list = [
       describe('python', L.pythonExe, overrides.python && join(overrides.python, 'python.exe'), externalPython),
       describe('python-venv', L.venvPython, overrides['python-venv'] && join(overrides['python-venv'], 'Scripts', 'python.exe'), undefined),
       describe('ffmpeg', L.ffmpeg, overrides.ffmpeg && join(overrides.ffmpeg, 'ffmpeg.exe'), externalFfmpeg),
-      describe('torch', join(L.venvLib, 'torch'), undefined, undefined),
-      describe('transformers', join(L.venvLib, 'transformers'), undefined, undefined),
+      describe('torch', join(managedVenvLib, 'torch'), overrideVenvLib && join(overrideVenvLib, 'torch'), undefined),
+      describe('transformers', join(managedVenvLib, 'transformers'), overrideVenvLib && join(overrideVenvLib, 'transformers'), undefined),
       describe('model-cache', join(L.models, 'hub'), undefined, undefined),
     ]
     return list.sort((a, b) => ORDER.indexOf(a.name) - ORDER.indexOf(b.name))
@@ -208,68 +282,91 @@ export class Runtime {
     return lines.join('\n')
   }
 
-  install(options = {}) {
-    return startJob('install', `install runtime at ${this.root}`, (job) =>
-      installRuntime(this.L, { ...options, model: options.model || DEFAULT_MODEL }, job, job.signal),
-    { root: this.root })
+  install(options = {}, installer = installRuntime) {
+    assertRuntimeIdle(this.root)
+    const key = rootKey(this.root)
+    const lock = { kind: 'install', jobId: '' }
+    activeMutations.set(key, lock)
+    let job
+    try {
+      job = startJob('install', `install runtime at ${this.root}`, (current) =>
+        installer(this.L, { ...options, model: options.model || DEFAULT_MODEL }, current, current.signal),
+      { root: this.root })
+      lock.jobId = job.id
+    } catch (error) {
+      activeMutations.delete(key)
+      throw error
+    }
+    const release = () => {
+      if (activeMutations.get(key) === lock) activeMutations.delete(key)
+    }
+    job.promise.then(release, release)
+    return job
   }
 
   removeComponent(name) {
+    assertRuntimeIdle(this.root)
     const component = this.components().find((item) => item.name === name)
     if (!component) throw new Error(`unknown component: ${name}`)
     if (component.status !== 'managed') throw new Error('只能删除本插件安装的组件（外部来源不受影响）')
-    const L = this.L
+    const managed = layout(this.L.root)
     const drop = (target) => {
       if (target) rmSync(target, { recursive: true, force: true })
     }
     if (name === 'ffmpeg') {
-      drop(L.ffmpeg)
-      drop(L.ffprobe)
+      drop(managed.ffmpeg)
+      drop(managed.ffprobe)
     } else if (name === 'python') {
-      drop(L.pythonDir)
-      drop(L.venv)
+      drop(managed.pythonDir)
+      drop(managed.venv)
     } else if (name === 'python-venv') {
-      drop(L.venv)
+      drop(managed.venv)
     } else if (name === 'torch' || name === 'transformers') {
-      if (existsSync(L.venvLib)) {
+      if (existsSync(managed.venvLib)) {
         const prefixes = name === 'torch'
           ? ['torch', 'nvidia', 'ctranslate2']
           : ['transformers', 'tokenizers', 'huggingface', 'safetensors', 'sentencepiece']
-        for (const entry of readdirSync(L.venvLib)) {
-          if (prefixes.some((prefix) => entry.toLowerCase().startsWith(prefix))) drop(join(L.venvLib, entry))
+        for (const entry of readdirSync(managed.venvLib)) {
+          if (prefixes.some((prefix) => entry.toLowerCase().startsWith(prefix))) drop(join(managed.venvLib, entry))
         }
       }
     } else if (name === 'model-cache') {
-      drop(L.models)
+      drop(managed.models)
     }
     return this.components()
   }
 
   usePath(name, dir) {
+    assertRuntimeIdle(this.root)
     if (!['ffmpeg', 'python', 'python-venv'].includes(name)) throw new Error(`路径覆盖不支持 ${name}`)
     const target = resolve(dir)
     const required = name === 'ffmpeg' ? join(target, 'ffmpeg.exe') : name === 'python' ? join(target, 'python.exe') : join(target, 'Scripts', 'python.exe')
     if (!existsSync(required)) throw new Error(`该目录下找不到 ${basename(required)}`)
+    if (name === 'ffmpeg' && !existsSync(join(target, 'ffprobe.exe'))) throw new Error('该目录下找不到 ffprobe.exe')
     const state = readState(this.L)
     const overrides = { ...(state.overrides || {}), [name]: target }
     writeState(this.L, { overrides })
     this.L = layout(this.L.root)
     applyOverrides(this.L, { overrides })
+    this.L.projects = resolveProjectsDir(readState(this.L), this.L.root)
     return this.components()
   }
 
   clearPathOverride(name) {
+    assertRuntimeIdle(this.root)
     const state = readState(this.L)
     const overrides = { ...(state.overrides || {}) }
     delete overrides[name]
     writeState(this.L, { overrides })
     this.L = layout(this.L.root)
     applyOverrides(this.L, { overrides })
+    this.L.projects = resolveProjectsDir(readState(this.L), this.L.root)
     return this.components()
   }
 
   /** Move the whole runtime; refused unless this plugin owns the directory. */
-  migrate(target) {
+  migrate(target, options = {}) {
+    assertRuntimeIdle(this.root)
     if (!this.ownsRuntime()) throw new Error('这个目录不是本插件安装的运行时，不能迁移')
     const source = resolve(this.root)
     const dest = resolve(target)
@@ -287,16 +384,24 @@ export class Runtime {
       rmSync(source, { recursive: true, force: true })
     }
 
-    const registry = loadRegistry(dest)
-    const moved = {}
-    for (const [dir, value] of Object.entries(registry.projects)) {
-      moved[join(dest, 'projects', basename(dir))] = value
-    }
-    saveRegistry(dest, { version: 1, projects: moved })
+    const movedLayout = layout(dest)
+    saveRegistry(dest, rebaseRegistryProjects(loadRegistry(dest), source, dest))
 
-    writePointer(dest)
-    this.L = layout(dest)
-    applyOverrides(this.L, readState(this.L))
+    const pyvenv = join(movedLayout.venv, 'pyvenv.cfg')
+    if (existsSync(pyvenv)) {
+      const before = readFileSync(pyvenv, 'utf8')
+      const after = rebasePyvenvConfig(before, source, dest)
+      if (after !== before) writeFileSync(pyvenv, after, 'utf8')
+    }
+    if (existsSync(movedLayout.state)) {
+      writeState(movedLayout, rebaseStatePaths(readState(movedLayout), source, dest))
+    }
+
+    if (options.updatePointer !== false) writePointer(dest)
+    this.L = movedLayout
+    const state = readState(this.L)
+    applyOverrides(this.L, state)
+    this.L.projects = resolveProjectsDir(state, dest)
     ensureDirs(this.L)
     return dest
   }

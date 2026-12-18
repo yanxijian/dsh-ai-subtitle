@@ -56,6 +56,30 @@ export function batchState(batch, cues) {
   return { overlapping, covered, complete, translated }
 }
 
+/**
+ * The exact rows a batch may edit without changing the cue segmentation.
+ * Automatic translation is text-only: it may translate or skip a row, but it
+ * must not merge two cues or split one into several on its own.
+ */
+export function expectedBatchRows(batch, cues) {
+  const rows = []
+  let index = batch.from
+  while (index <= batch.to) {
+    const cue = cues.find((item) => Number(item.from) <= index && Number(item.to) >= index)
+    if (cue) {
+      const row = { from: Number(cue.from), to: Number(cue.to), skip: cue.skip === true }
+      if (Number.isFinite(cue.start)) row.start = cue.start
+      if (Number.isFinite(cue.end)) row.end = cue.end
+      rows.push(row)
+      index = Number(cue.to) + 1
+    } else {
+      rows.push({ from: index, to: index, skip: false })
+      index += 1
+    }
+  }
+  return rows
+}
+
 export function nextBatch(batches, cues) {
   return batches.find((batch) => !batchState(batch, cues).translated) || null
 }
@@ -163,7 +187,7 @@ export function parseLines(text) {
   return { rows, errors }
 }
 
-export function validateBatch(rows, batch) {
+export function validateBatch(rows, batch, expected) {
   const errors = []
   if (rows.length === 0) return ['no cue lines were returned']
   if (rows[0].from !== batch.from) errors.push(`第一行从第 ${rows[0].from} 句开始，但这一批从第 ${batch.from} 句开始`)
@@ -176,6 +200,22 @@ export function validateBatch(rows, batch) {
     if (row.to < row.from) errors.push(`第 ${row.line} 行：范围为空`)
     cursor = row.to + 1
   }
+  if (Array.isArray(expected)) {
+    if (rows.length !== expected.length) {
+      errors.push(`这一批原有 ${expected.length} 条字幕，但返回了 ${rows.length} 条；自动翻译只改文字，不合并或拆分字幕`)
+    }
+    const count = Math.min(rows.length, expected.length)
+    for (let index = 0; index < count; index += 1) {
+      const row = rows[index]
+      const original = expected[index]
+      const line = row.line || index + 1
+      if (row.from !== original.from || row.to !== original.to) {
+        errors.push(`第 ${line} 行应为 ${original.from}-${original.to}，实际是 ${row.from}-${row.to}；自动翻译只改文字，不改断句`)
+      } else if (original.skip && !row.skip) {
+        errors.push(`第 ${line} 行是原本已删除的字幕，必须保留 <skip>`)
+      }
+    }
+  }
   return errors
 }
 
@@ -183,7 +223,14 @@ export function validateBatch(rows, batch) {
 export function mergeCues(cues, rows, batch) {
   const kept = cues.filter((cue) => Number(cue.to) < batch.from || Number(cue.from) > batch.to)
   const next = kept.concat(
-    rows.map((row) => (row.skip ? { from: row.from, to: row.to, jp: '', zh: '', skip: true } : { from: row.from, to: row.to, jp: row.jp, zh: row.zh })),
+    rows.map((row) => {
+      const timing = {}
+      if (Number.isFinite(row.start)) timing.start = row.start
+      if (Number.isFinite(row.end)) timing.end = row.end
+      return row.skip
+        ? { from: row.from, to: row.to, jp: '', zh: '', skip: true, ...timing }
+        : { from: row.from, to: row.to, jp: row.jp, zh: row.zh, ...timing }
+    }),
   )
   return next.sort((left, right) => Number(left.from) - Number(right.from))
 }
@@ -217,7 +264,8 @@ export function applyBatch(projectDir, options = {}) {
   }
 
   const parsed = parseLines(options.lines)
-  const errors = [...parsed.errors, ...validateBatch(parsed.rows, batch)]
+  const expected = options.preserveRanges === true ? expectedBatchRows(batch, cues) : undefined
+  const errors = [...parsed.errors, ...validateBatch(parsed.rows, batch, expected)]
   if (errors.length > 0) throw new Error(errors.slice(0, 10).join('; '))
 
   const allowEmpty = options.allowEmpty === true
@@ -230,13 +278,17 @@ export function applyBatch(projectDir, options = {}) {
 
   const correctionHits = []
   const termMissing = []
-  const rows = parsed.rows.map((row) => {
-    if (row.skip) return row
+  const rows = parsed.rows.map((row, index) => {
+    const original = expected && expected[index]
+    const timing = {}
+    if (original && Number.isFinite(original.start)) timing.start = original.start
+    if (original && Number.isFinite(original.end)) timing.end = original.end
+    if (row.skip) return { ...row, ...timing }
     const corrected = applyCorrections(row.jp, glossary.corrections)
     correctionHits.push(...corrected.hits)
     const check = checkTerms(corrected.text, row.zh, glossary.terms)
     termMissing.push(...check.missing)
-    return { ...row, jp: corrected.text, zh: normalizeTerminal(row.zh, corrected.text) }
+    return { ...row, jp: corrected.text, zh: normalizeTerminal(row.zh, corrected.text), ...timing }
   })
 
   if (glossary.strict && termMissing.length > 0) {

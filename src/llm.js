@@ -250,7 +250,7 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
   const feedback = feedbackForBatch(projectDir, batch.id)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
   const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode)
-  const check = (candidate) => applyBatch(projectDir, { batch: batch.id, lines: candidate, dryRun: true })
+  const check = (candidate) => applyBatch(projectDir, { batch: batch.id, lines: candidate, dryRun: true, preserveRanges: true })
 
   const ask = async (text) => {
     let raw
@@ -299,7 +299,7 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
 export async function translateBatch(ctx, projectDir, options = {}) {
   const prepared = await prepareBatchLines(ctx, projectDir, options)
   if (prepared.done) return prepared
-  const applied = applyBatch(projectDir, { batch: prepared.batch.id, lines: prepared.lines })
+  const applied = applyBatch(projectDir, { batch: prepared.batch.id, lines: prepared.lines, preserveRanges: true })
   return { ...applied, route: `${prepared.route.provider}/${prepared.route.model}`, feedback: prepared.feedback }
 }
 
@@ -322,7 +322,7 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
   const flush = () => {
     while (applySlot < pending.length && results[applySlot]) {
       const item = results[applySlot]
-      applyBatch(projectDir, { batch: item.batch.id, lines: item.lines })
+      applyBatch(projectDir, { batch: item.batch.id, lines: item.lines, preserveRanges: true })
       done.push(item.batch.id)
       if (options.onProgress) options.onProgress(done.length, item.batch.id)
       results[applySlot] = null
@@ -357,4 +357,3 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
   if (failures.length > 0) throw new Error(failures[0])
   return { batches: done, route: `${route.provider}/${route.model}` }
 }
-

@@ -46,17 +46,14 @@ export function parseResplit(text) {
   return rows
 }
 
-/** A split is only accepted when the text is roughly the same length. */
+/** A split is only accepted when the pieces put the original text back together. */
 export function validSplit(rows, cue) {
   if (rows.length < 2) return false
   const join = (rows, key) => rows.map((row) => row[key].replace(/\s+/g, '')).join('')
-  const jpBefore = String(cue.jp || '').replace(/\s+/g, '').length
-  const zhBefore = String(cue.zh || '').replace(/\s+/g, '').length
-  const jpAfter = join(rows, 'jp').length
-  const zhAfter = join(rows, 'zh').length
-  if (jpBefore > 0 && (jpAfter < jpBefore * 0.85 || jpAfter > jpBefore * 1.2)) return false
-  if (zhBefore > 0 && (zhAfter < zhBefore * 0.7 || zhAfter > zhBefore * 1.35)) return false
-  return true
+  const flat = (value) => String(value || '').replace(/\s+/g, '')
+  // Character-count bands accepted a paraphrased or truncated cue as long as
+  // the total length stayed close. Splitting must preserve both texts exactly.
+  return join(rows, 'jp') === flat(cue.jp) && join(rows, 'zh') === flat(cue.zh)
 }
 
 /** Replace one cue with its pieces, spreading the original span by jp length. */
@@ -97,7 +94,9 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
   let split = 0
   let failed = 0
   let examined = 0
+  let lastError = ''
   for (const cue of cues) {
+    if (options.signal && options.signal.aborted) throw new Error('已取消')
     if (!score(cue)) {
       out.push(cue)
       continue
@@ -111,14 +110,17 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
         signal: options.signal,
         maxTokens: 2048,
       })
-    } catch {
+    } catch (error) {
+      if (options.signal && options.signal.aborted) throw new Error('已取消')
       failed += 1
+      lastError = String((error && error.message) || error)
       out.push(cue)
       continue
     }
     const rows = parseResplit(raw)
     if (!validSplit(rows, cue)) {
       failed += 1
+      lastError = `第 ${cue.from}-${cue.to} 句的拆分没有保持原文`
       out.push(cue)
       continue
     }
@@ -139,5 +141,9 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
     out.push(...pieces)
     split += rows.length - 1
   }
-  return { cues: out, split, failed, examined }
+  if (options.signal && options.signal.aborted) throw new Error('已取消')
+  if (examined > 0 && failed === examined) {
+    throw new Error('智能拆分没有成功：' + (lastError || '模型返回的内容没有通过校验'))
+  }
+  return { cues: out, split, failed, examined, lastError }
 }

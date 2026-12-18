@@ -1,4 +1,5 @@
 import { readState, writeState } from './paths.js'
+import { abortError, throwIfAborted } from './jobs.js'
 
 export const FFMPEG_NPM = 'https://registry.npmmirror.com/@ffmpeg-installer/win32-x64/-/win32-x64-4.1.0.tgz'
 export const FFPROBE_NPM = 'https://registry.npmmirror.com/@ffprobe-installer/win32-x64/-/win32-x64-4.1.0.tgz'
@@ -52,10 +53,13 @@ const GROUPS = {
  * with a partial body; a full-body answer is simply cut off after the sample.
  */
 export async function probe(url, options = {}) {
+  throwIfAborted(options.signal)
   const bytes = options.bytes || 512 * 1024
   const timeoutMs = options.timeoutMs || 4000
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort(options.signal.reason)
+  if (options.signal) options.signal.addEventListener('abort', onAbort, { once: true })
   const started = Date.now()
   try {
     const response = await fetch(url, {
@@ -90,9 +94,11 @@ export async function probe(url, options = {}) {
       ttfb: firstByteAt ? firstByteAt - started : total,
     }
   } catch (error) {
+    if (options.signal && options.signal.aborted) throw abortError(options.signal)
     return { ok: false, speed: 0, ms: Date.now() - started, status: String(error && error.message) }
   } finally {
     clearTimeout(timer)
+    if (options.signal) options.signal.removeEventListener('abort', onAbort)
   }
 }
 
@@ -101,6 +107,7 @@ export async function probe(url, options = {}) {
  * persisted so later runs (and the panel) reuse the same decision.
  */
 export async function chooseSources(L, log = () => {}, options = {}) {
+  throwIfAborted(options.signal)
   const report = {}
   const tasks = Object.entries(GROUPS).map(async ([group, candidates]) => {
     const results = await Promise.all(
@@ -146,6 +153,7 @@ export async function chooseSources(L, log = () => {}, options = {}) {
     log(group + ': ' + best.label + ' (' + Math.round(best.speed / 1024) + ' KB/s, ' + reason + ')')
   })
   await Promise.all(tasks)
+  throwIfAborted(options.signal)
 
   const snapshot = {
     measuredAt: new Date().toISOString(),

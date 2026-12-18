@@ -1,6 +1,23 @@
 let seq = 0
 const jobs = new Map()
 
+/** Build the error used when an aborted operation cannot continue. */
+export function abortError(signal) {
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  error.code = 'ABORT_ERR'
+  if (signal && signal.reason !== undefined) error.cause = signal.reason
+  return error
+}
+
+export function isAbortError(error) {
+  return Boolean(error && (error.name === 'AbortError' || error.code === 'ABORT_ERR'))
+}
+
+export function throwIfAborted(signal) {
+  if (signal && signal.aborted) throw abortError(signal)
+}
+
 export function startJob(kind, title, body, meta = {}) {
   const id = `j${++seq}-${Date.now().toString(36)}`
   const controller = new AbortController()

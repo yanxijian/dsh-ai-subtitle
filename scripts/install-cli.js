@@ -1,12 +1,12 @@
 // Standalone entry point for the runtime installer, used before the plugin reloads
 // or when running outside DSH: node scripts/install-cli.js [root] [--with-model]
 import { DEFAULT_MODEL, installRuntime } from '../src/installer.js'
-import { defaultRoot, ensureDirs, layout } from '../src/paths.js'
+import { ensureDirs, layout, resolveDefaultRoot } from '../src/paths.js'
 
 const args = process.argv.slice(2)
 const explicit = args.find((value) => !value.startsWith('--'))
 const withModel = args.includes('--with-model')
-const L = layout(explicit || defaultRoot())
+const L = layout(explicit || resolveDefaultRoot())
 ensureDirs(L)
 
 const stamp = () => new Date().toISOString().slice(11, 19)

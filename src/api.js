@@ -13,6 +13,8 @@ import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
 import { buildPrompt, resolveRoute, saveRoute, translateBatch, translateRemaining } from './llm.js'
+import { resplitAll } from './resplit.js'
+import { scanQuality } from './quality.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
 import { loadHints, saveHints } from './hints.js'
 import { addSetTerm, createSet, deleteSet, effectiveSetIds, loadLibrary, loadLibraryAtRoot, removeSetHint, removeSetTerm, renameSet, saveSetHint, selectedHints, setDefault, updateSetTerm } from './library.js'
@@ -794,8 +796,9 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             const job = startJob('translate', `翻译 ${basename(dir)}`, async (current) => {
               const progress = { done: 0 }
               const result = await translateRemaining(llm(), dir, {
-            concurrency: Number(payload.concurrency) || 1,
-              mode: payload.mode === 'proofread' ? 'proofread' : 'translate',
+                concurrency: Number(payload.concurrency) || 1,
+                projectDir: dir,
+                mode: payload.mode === 'proofread' ? 'proofread' : 'translate',
                 ...routeOptions,
                 signal: current.signal,
                 onProgress: (count, batch) => {
@@ -808,7 +811,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             }, { projectDir: dir })
             return send(response, { jobId: job.id, total })
           }
-          const route = await resolveRoute(llm(), routeOptions)
+          const route = await resolveRoute(llm(), { ...routeOptions, projectDir: dir })
           const result = await translateBatch(llm(), dir, { batch: payload.batch, route, mode: payload.mode === 'proofread' ? 'proofread' : 'translate' })
           return send(response, { ok: true, ...result })
         } catch (error) {
@@ -850,7 +853,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       }
 
       if (method === 'POST' && path === '/project/audio') {
-        const payload = await readBody(request)
+        const payload = body
         if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
         if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
         const freed = removeProjectAudio(resolve(payload.dir))
@@ -920,7 +923,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       }
 
       if (method === 'POST' && path === '/review/merge') {
-        const payload = await readBody(request)
+        const payload = body
         if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
         if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
         const dir = resolve(payload.dir)
@@ -941,7 +944,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       }
 
       if (method === 'POST' && path === '/review/split') {
-        const payload = await readBody(request)
+        const payload = body
         if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
         if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
         const dir = resolve(payload.dir)
@@ -960,7 +963,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
       }
 
       if (method === 'POST' && path === '/review/resplit') {
-        const payload = await readBody(request)
+        const payload = body
         if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
         if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
         const dir = resolve(payload.dir)
@@ -969,17 +972,18 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果（asr.json）' }, 400)
         if (!Array.isArray(cues) || cues.length === 0) return send(response, { error: '还没有字幕内容，请先翻译' }, 400)
         const job = startJob('resplit', `智能拆分 ${basename(dir)}`, async (current) => {
+          const route = await resolveRoute(llm(), { provider: payload.provider, model: payload.model, projectDir: dir })
           const result = await resplitAll(llm(), cues, asr.fragments, {
-            provider: payload.provider,
-            model: payload.model,
+            route,
             signal: current.signal,
             onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
           })
+          if (current.signal.aborted) throw new Error('已取消')
           const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
           if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
           copyFileSync(join(dir, 'cues.json'), join(dir, 'cues.json.bak'))
           writeFileSync(join(dir, 'cues.json'), JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
-          return { split: result.split, failed: result.failed, cues: result.cues.length }
+          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError }
         }, { projectDir: dir })
         return send(response, { jobId: job.id })
       }
@@ -1085,4 +1089,3 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
 
   return ctx.webServer.register({ kind: 'prefix', path: PREFIX, handler })
 }
-

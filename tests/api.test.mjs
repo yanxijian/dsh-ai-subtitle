@@ -1,0 +1,144 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { registerApi } from '../src/api.js'
+import { getJob } from '../src/jobs.js'
+import { fakeModel, fragmentsFor, projectFixture } from './helpers.mjs'
+
+/** Wire the real route handler to tiny in-memory request/response objects. */
+function apiHarness({ runtimeRoot, projectRoot, modelContext }) {
+  let handler
+  registerApi(
+    { webServer: { register(route) { handler = route.handler; return () => {} } } },
+    () => ({ root: runtimeRoot, projectRoot }),
+    () => modelContext,
+    () => undefined,
+  )
+  return async (method, path, body) => {
+    const request = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+    request.method = method
+    request.url = '/dsh-ai-subtitle/api' + path
+    request.headers = { host: '127.0.0.1:9' }
+    let timer
+    try {
+      return await Promise.race([
+        new Promise((resolve, reject) => {
+          const response = {
+            writeHead(status) { this.status = status },
+            end(content) {
+              const text = String(content || '')
+              let parsed
+              try { parsed = JSON.parse(text) } catch { parsed = null }
+              resolve({ status: this.status, body: parsed, text })
+            },
+          }
+          Promise.resolve(handler(request, response)).catch(reject)
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`route timed out: ${method} ${path}`)), 3000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+describe('subtitle panel routes', () => {
+  it('answers the quality-report route instead of throwing a ReferenceError', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(2),
+      cues: [
+        { from: 1, to: 1, jp: '発話1', zh: '译文一' },
+        { from: 2, to: 2, jp: '発話2', zh: '译文二' },
+      ],
+    })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const response = await call('GET', '/quality?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(response.status, 200, response.text)
+      assert.equal(response.body.error, undefined)
+      assert.equal(response.body.total, 0)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('does not wait for a second body read on merge and split routes', async () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(2),
+      cues: [
+        { from: 1, to: 1, jp: 'あいう', zh: '啊' },
+        { from: 2, to: 2, jp: 'えお', zh: '诶' },
+      ],
+    })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const merged = await call('POST', '/review/merge', { dir: fixture.dir })
+      assert.equal(merged.status, 200, merged.text)
+      assert.equal(merged.body.ok, true)
+      const split = await call('POST', '/review/split', { dir: fixture.dir })
+      assert.equal(split.status, 200, split.text)
+      assert.equal(split.body.ok, true)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('resolves a default model route for smart split when only dir is posted', async () => {
+    const jp = 'あ'.repeat(30)
+    const zh = '字'.repeat(30)
+    const fixture = projectFixture({
+      fragments: [{ start: 0, end: 12, text: jp }],
+      cues: [{ from: 1, to: 1, jp, zh }],
+    })
+    try {
+      const reply = `1|${'あ'.repeat(15)}|${'字'.repeat(15)}\n2|${'あ'.repeat(15)}|${'字'.repeat(15)}`
+      const model = fakeModel(reply)
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: model.ctx })
+      const response = await call('POST', '/review/resplit', { dir: fixture.dir })
+      assert.equal(response.status, 200, response.text)
+      assert.ok(response.body.jobId)
+      const job = getJob(response.body.jobId)
+      await job.promise
+      assert.equal(job.status, 'done', job.error)
+      assert.equal(job.result.failed, 0)
+      assert.equal(job.result.split, 1)
+      assert.equal(model.calls.length, 1)
+      assert.equal(model.calls[0].provider, 'synthetic-account')
+      assert.equal(model.calls[0].model, 'synthetic-model')
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
+      assert.equal(saved.length, 2)
+      assert.equal(saved[0].from, 1)
+      assert.equal(saved[1].to, 1)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('marks an all-failed smart split as a failed job, not done', async () => {
+    const jp = 'あ'.repeat(30)
+    const zh = '字'.repeat(30)
+    const fixture = projectFixture({
+      fragments: [{ start: 0, end: 12, text: jp }],
+      cues: [{ from: 1, to: 1, jp, zh }],
+    })
+    try {
+      const model = fakeModel('not a split')
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: model.ctx })
+      const response = await call('POST', '/review/resplit', { dir: fixture.dir })
+      const job = getJob(response.body.jobId)
+      await job.promise
+      assert.equal(job.status, 'failed')
+      assert.match(job.error, /智能拆分没有成功/)
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
+      assert.equal(saved.length, 1)
+      assert.equal(saved[0].jp, jp)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+})

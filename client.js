@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-06n'
+    const BUILD = 'ui-2026-12-19a'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -689,7 +689,15 @@ window.__ModuleLoader__.load({
             break
           }
           if (job.status === 'done') {
-            setNotice('智能拆分完成')
+            const info = job.result || {}
+            if (info.failed > 0) {
+              const detail = info.lastError ? '：' + info.lastError : ''
+              const warning = '智能拆分完成，但有 ' + info.failed + ' 条未能拆分' + detail
+              setTranslateError(warning)
+              setNotice(warning)
+            } else {
+              setNotice('智能拆分完成')
+            }
             break
           }
           if (job.status === 'failed') {
@@ -1387,8 +1395,13 @@ window.__ModuleLoader__.load({
         if (!detail) return
         const cues = draft.map((cue) => {
           const out = { from: cue.from, to: cue.to, jp: cue.jp, zh: cue.zh }
-          if (Number.isFinite(Number(cue.start))) out.start = Number(cue.start)
-          if (Number.isFinite(Number(cue.end))) out.end = Number(cue.end)
+          if (cue.skip === true) out.skip = true
+          // projectDetail carries effective times for every cue; only a fixed
+          // (or just-nudged) cue should turn those back into manual timing.
+          if (cue.fixed === true) {
+            if (Number.isFinite(Number(cue.start))) out.start = Number(cue.start)
+            if (Number.isFinite(Number(cue.end))) out.end = Number(cue.end)
+          }
           return out
         })
         const result = await callApi('/save-cues', {
@@ -1480,6 +1493,7 @@ window.__ModuleLoader__.load({
             zh: zhText.slice(0, zhCut).trim(),
             start: Number(cue.start),
             end: mid,
+            fixed: true,
           }
           const second = {
             from: cue.from,
@@ -1488,6 +1502,7 @@ window.__ModuleLoader__.load({
             zh: zhText.slice(zhCut).trim(),
             start: mid,
             end: Number(cue.end),
+            fixed: true,
           }
           return [...current.slice(0, index), first, second, ...current.slice(index + 1)]
         })
@@ -1505,6 +1520,7 @@ window.__ModuleLoader__.load({
             zh: String(first.zh || '') + String(second.zh || ''),
             start: Math.min(Number(first.start), Number(second.start)),
             end: Math.max(Number(first.end), Number(second.end)),
+            fixed: true,
           }
           return [...current.slice(0, index), merged, ...current.slice(index + 2)]
         })
@@ -1516,16 +1532,24 @@ window.__ModuleLoader__.load({
             if (position !== index) return cue
             if (edge === 'start') {
               const start = Math.max(0, +(Number(cue.start) + delta).toFixed(2))
-              return { ...cue, start, end: Math.max(Number(cue.end), start + 0.2) }
+              return { ...cue, start, end: Math.max(Number(cue.end), start + 0.2), fixed: true }
             }
             const end = +(Number(cue.end) + delta).toFixed(2)
-            return { ...cue, end: Math.max(end, Number(cue.start) + 0.2) }
+            return { ...cue, end: Math.max(end, Number(cue.start) + 0.2), fixed: true }
           }),
         )
       }
 
       const resetTimes = () => {
-        setDraft((current) => current.map((cue) => ({ from: cue.from, to: cue.to, jp: cue.jp, zh: cue.zh })))
+        setDraft((current) =>
+          current.map((cue) => ({
+            from: cue.from,
+            to: cue.to,
+            jp: cue.jp,
+            zh: cue.zh,
+            ...(cue.skip === true ? { skip: true } : {}),
+          })),
+        )
       }
 
       const small = { ...button, padding: '2px 7px', fontSize: 11, minHeight: 26 }
@@ -2855,9 +2879,6 @@ window.__ModuleLoader__.load({
     }
   },
 })
-
-
-
 
 
 

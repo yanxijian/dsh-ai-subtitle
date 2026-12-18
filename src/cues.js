@@ -19,7 +19,10 @@ export function loadCues(paths) {
 export function validateCues(cues, total, options = {}) {
   const errors = []
   if (cues.length === 0) return { ok: false, errors: ['no cues'] }
-  let cursor = Number(cues[0].from)
+  // Coverage starts at the first fragment, not at whatever the first cue says.
+  // Initialising from cues[0] let a file starting at fragment 5 pass while
+  // silently dropping the opening subtitles from the export.
+  let cursor = 1
   let previous = null
   let lastTo = 0
   for (const cue of cues) {
@@ -31,6 +34,10 @@ export function validateCues(cues, total, options = {}) {
     }
     if (to < from) {
       errors.push(`invalid range ${from}-${to}`)
+      continue
+    }
+    if (from < 1 || to > total) {
+      errors.push(`range ${from}-${to} is outside 1-${total}`)
       continue
     }
     // Consecutive cues with the same range are one sentence split into several
@@ -235,7 +242,13 @@ export function buildRows(fragments, cues, options = {}) {
     const row = splitRows[i]
     if (row.end - row.start < minDuration) row.end = row.start + minDuration
     const next = splitRows[i + 1]
-    if (next && row.end > next.start - 40) row.end = Math.max(row.start + 800, next.start - 40)
+    if (next && row.end > next.start - 40) {
+      // A minimum duration must not create an overlap when two short lines are
+      // close together: shorten this row to the gap instead of extending it.
+      const beforeNext = next.start - 40
+      row.end = beforeNext > row.start ? beforeNext : row.start + 1
+      if (next.start <= row.end) next.start = row.end + 40
+    }
   }
   return splitRows
 }

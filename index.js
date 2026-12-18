@@ -6,7 +6,7 @@ import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob, startJob } from './src/jobs.js'
 import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
-import { translateBatch, translateRemaining } from './src/llm.js'
+import { resolveRoute, translateBatch, translateRemaining } from './src/llm.js'
 import { resplitAll } from './src/resplit.js'
 import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
 import {
@@ -266,17 +266,22 @@ export function apply(ctx, config = {}) {
         const job = startJob('resplit', `智能拆分 ${args.project}`, async (current) => {
           const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
           const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
-          const result = await resplitAll(modelContext(), cues, asr.fragments, {
+          const route = await resolveRoute(modelContext(), {
             provider: args.provider,
             model: args.model,
+            projectDir: project,
+          })
+          const result = await resplitAll(modelContext(), cues, asr.fragments, {
+            route,
             signal: current.signal,
             onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
           })
+          if (current.signal.aborted) throw new Error('已取消')
           const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
           if (!check.ok) throw new Error('拆分后字幕不连续：' + check.errors.slice(0, 3).join('；'))
           copyFileSync(cuesPath, cuesPath + '.bak')
           writeFileSync(cuesPath, JSON.stringify(result.cues, null, 1) + '\n', 'utf8')
-          return { split: result.split, failed: result.failed, cues: result.cues.length }
+          return { split: result.split, failed: result.failed, cues: result.cues.length, lastError: result.lastError }
         }, { projectDir: project })
         return `resplit job started: ${job.id}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
       }
@@ -286,7 +291,8 @@ export function apply(ctx, config = {}) {
           const before = reviewStatus(project)
           const job = startJob('translate', `翻译 ${args.project}`, async (current) => {
             const result = await translateRemaining(modelContext(), project, {
-          concurrency: Number(args.concurrency) || 1,
+              concurrency: Number(args.concurrency) || 1,
+              projectDir: project,
               ...routeOptions,
               mode: args.proofread ? 'proofread' : 'translate',
               signal: current.signal,

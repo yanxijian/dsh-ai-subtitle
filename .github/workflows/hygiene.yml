@@ -62,5 +62,20 @@ jobs:
           done
       - name: Client symbol snapshot
         run: node scripts/check-client.mjs
+      - name: Node regression tests
+        run: node --test
       - name: Python worker syntax
         run: python3 -m py_compile python/worker.py
+
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install worker test dependency
+        run: python3 -m pip install numpy
+      - name: Worker regression tests
+        run: python3 -B -m unittest discover -s tests -p "test_*.py" -v

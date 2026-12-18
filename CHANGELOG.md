@@ -6,6 +6,43 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+### Added
+
+- Synthetic Node and Python regression suites covering coverage validation,
+  automatic-translation boundaries, smart split, inline cue edits, runtime
+  cancellation, migration, Python preflight and worker failure handling. CI
+  runs both suites.
+
+### Fixed
+
+- Runtime installation now detects an existing per-user Python 3.12 and adopts
+  a verified 64-bit interpreter through `overrides.python`, instead of running
+  the official installer in place and silently upgrading that interpreter.
+- Cancelling an installation now aborts child processes and stops later build
+  stages. A per-root guard rejects duplicate installs and conflicting removals,
+  path changes or migrations until the active install settles.
+- Runtime migration rebases paths inside the old root, preserves registry
+  entries for projects that did not move, and updates `pyvenv.cfg` so the moved
+  venv can start again. Removing managed components can no longer delete files
+  that belong to an external venv override.
+- The quality report and smart split routes now import and call their
+  implementations. Smart split resolves the configured model route, reports
+  partial failures instead of claiming success, and rejects a reply whose
+  pieces do not reconstruct the original text.
+- Duplicate POST body reads that could stall merge, split, smart-split and
+  audio-removal routes were removed.
+- Coverage validation rejects a missing opening and out-of-range fragment
+  indices. Minimum-duration padding no longer creates overlapping subtitle rows.
+- Saving inline cue edits preserves `skip` flags and only writes explicit
+  `start`/`end` times for cues whose timing was actually fixed. Nudging,
+  splitting and merging mark their times fixed, and resetting times keeps skip.
+- Automatic translation now requires one reply row per existing cue, keeps
+  manual timing and skip flags, and no longer accepts a model reply that merges
+  or splits cue ranges.
+- The worker retries a failed CUDA transcription region once on CPU, fails the
+  job on incomplete or empty transcription instead of reporting success, and
+  uses a quieter-tail energy floor that handles dense speech with short gaps.
+
 ## [0.4.3] - 2026-12-06
 
 ### Added
