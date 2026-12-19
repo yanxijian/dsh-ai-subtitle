@@ -16,6 +16,9 @@ the reasoning is the part that does not survive in the code.
   the whole-program overview (`recognition-audit-review.json`), and can apply
   only high-confidence transcript fixes to raw `asr.json` before cues exist.
   Low-confidence items stay as candidates rather than silently rewriting speech.
+  The panel now has an `AI识别复核` action and a confirmation section where
+  each candidate can be edited and accepted or ignored; accepted items are
+  written before translation while no cues exist yet.
 - Whole-program overview before proofreading: the model reads the full
   transcript first and saves `overview.json` / `overview.md` (synopsis, people,
   works, terms, topics, tone and uncertain ASR spots), then every proofreading

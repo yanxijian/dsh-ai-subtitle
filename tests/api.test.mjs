@@ -346,4 +346,35 @@ describe('project-write revision guards', () => {
       fixture.cleanup()
     }
   })
+
+  it('applies a human-edited audit suggestion from the panel route', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      writeFileSync(join(fixture.dir, 'recognition-audit.json'), JSON.stringify({
+        version: 1,
+        suspects: [{ id: 's1', start: 0, end: 1, current: '発話1', kind: 'low_text_density' }],
+      }), 'utf8')
+      writeFileSync(join(fixture.dir, 'recognition-audit-review.json'), JSON.stringify({
+        version: 1,
+        items: [{ id: 's1', action: 'uncertain', jp: '', zh: '', confidence: 'low', reason: '' }],
+      }), 'utf8')
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const saved = await call('POST', '/review/audit/apply', {
+        dir: fixture.dir,
+        ids: ['s1'],
+        jp: 'これだわ。大混乱だわ',
+        zh: '就是这个。真是一片大混乱啊',
+      })
+      assert.equal(saved.status, 200, saved.text)
+      assert.equal(saved.body.total, 1)
+      const asr = JSON.parse(readFileSync(join(fixture.dir, 'asr.json'), 'utf8'))
+      assert.equal(asr.fragments[0].text, 'これだわ。大混乱だわ')
+      const review = JSON.parse(readFileSync(join(fixture.dir, 'recognition-audit-review.json'), 'utf8'))
+      assert.equal(review.items[0].decision, 'accepted')
+      const got = await call('GET', '/review/audit?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(got.body.review.items[0].decision, 'accepted')
+    } finally {
+      fixture.cleanup()
+    }
+  })
 })

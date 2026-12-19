@@ -222,11 +222,14 @@ export function applyAuditReview(projectDir, review, options = {}) {
   const asrPath = join(projectDir, 'asr.json')
   const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
   const minimum = confidenceRank(options.minConfidence || 'high')
+  const acceptedIds = Array.isArray(options.ids) ? new Set(options.ids.map(String)) : null
   const byId = new Map(audit.suspects.map((suspect) => [suspect.id, suspect]))
   let fragments = Array.isArray(asr.fragments) ? asr.fragments.map((fragment) => ({ ...fragment })) : []
   const applied = []
   for (const item of reviewData.items || []) {
-    if (item.action !== 'replace' && item.action !== 'insert') continue
+    if (acceptedIds && !acceptedIds.has(String(item.id))) continue
+    const explicitlyAccepted = acceptedIds !== null && acceptedIds.has(String(item.id)) && item.action === 'uncertain' && Boolean(item.jp)
+    if (item.action !== 'replace' && item.action !== 'insert' && !explicitlyAccepted) continue
     if (!item.jp || confidenceRank(item.confidence) < minimum) continue
     const suspect = byId.get(item.id)
     if (!suspect) continue
@@ -250,4 +253,16 @@ export function applyAuditReview(projectDir, review, options = {}) {
     writeJsonAtomic(asrPath, asr, { indent: 1, backups: 3 })
   }
   return { applied, total: applied.length }
+}
+
+/** Mark a review item as accepted or ignored after human confirmation. */
+export function markAuditDecision(projectDir, id, decision) {
+  const review = loadAuditReview(projectDir)
+  if (!review) throw new Error('还没有复核结果（recognition-audit-review.json）')
+  const item = review.items.find((entry) => entry.id === id)
+  if (!item) throw new Error(`复核里没有 ${id}`)
+  if (!['accepted', 'ignored', 'pending'].includes(decision)) throw new Error('decision 只能是 accepted、ignored 或 pending')
+  item.decision = decision
+  writeJsonAtomic(auditReviewPath(projectDir), review, { indent: 2, backups: 2 })
+  return review
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { applyAuditReview, auditPath, buildAuditReviewPrompt, loadAuditReview, parseAuditReview, reviewAudit } from '../src/audit.js'
+import { applyAuditReview, auditPath, buildAuditReviewPrompt, loadAuditReview, markAuditDecision, parseAuditReview, reviewAudit } from '../src/audit.js'
 import { fakeModel, fragmentsFor, projectFixture } from './helpers.mjs'
 
 function auditFixture() {
@@ -131,6 +131,40 @@ describe('recognition audit review and apply', () => {
       assert.throws(() => applyAuditReview(fixture.dir, {
         items: [{ id: 's1', action: 'replace', jp: 'x', confidence: 'high' }],
       }), /已有 cues\.json/)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('lets a human accept an edited uncertain suggestion explicitly', () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      writeFileSync(auditPath(fixture.dir), JSON.stringify(auditFixture()), 'utf8')
+      const result = applyAuditReview(fixture.dir, {
+        items: [{ id: 's1', action: 'uncertain', jp: 'これだわ。大混乱だわ', zh: '就是这个。真是一片大混乱啊', confidence: 'low' }],
+      }, { ids: ['s1'], minConfidence: 'low' })
+      assert.equal(result.total, 1)
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'asr.json'), 'utf8'))
+      assert.equal(saved.fragments[0].text, 'これだわ。大混乱だわ')
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('persists accept and ignore decisions for the panel', () => {
+    const fixture = projectFixture({
+      fragments: fragmentsFor(2),
+      cues: [{ from: 1, to: 2, jp: '発話1発話2', zh: '译文' }],
+    })
+    try {
+      writeFileSync(auditPath(fixture.dir), JSON.stringify(auditFixture()), 'utf8')
+      writeFileSync(join(fixture.dir, 'recognition-audit-review.json'), JSON.stringify({
+        version: 1,
+        items: [{ id: 's1', action: 'replace', jp: 'x', zh: '', confidence: 'high', reason: '' }],
+      }), 'utf8')
+      const marked = markAuditDecision(fixture.dir, 's1', 'ignored')
+      assert.equal(marked.items[0].decision, 'ignored')
+      assert.equal(loadAuditReview(fixture.dir).items[0].decision, 'ignored')
     } finally {
       fixture.cleanup()
     }

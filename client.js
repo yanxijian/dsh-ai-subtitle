@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-19c'
+    const BUILD = 'ui-2026-12-19d'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -518,6 +518,9 @@ window.__ModuleLoader__.load({
       const [proofread, setProofread] = useState(true)
       const [overview, setOverview] = useState(null)
       const [overviewBusy, setOverviewBusy] = useState(false)
+      const [audit, setAudit] = useState(null)
+      const [auditBusy, setAuditBusy] = useState(false)
+      const [auditDrafts, setAuditDrafts] = useState({})
       const [fastTranslate, setFastTranslate] = useState(false)
       const [feedbackDraft, setFeedbackDraft] = useState({})
       const [batchNote, setBatchNote] = useState('')
@@ -1465,6 +1468,160 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadAuditInfo = async (dir, token = projectEpoch.current) => {
+        if (!projectStillCurrent(token, dir)) return
+        let result
+        try {
+          result = await callApi('/review/audit?dir=' + encodeURIComponent(dir))
+        } catch {
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
+        if (result.error) {
+          setAudit(null)
+          setAuditDrafts({})
+          return
+        }
+        const data = result.audit || result.review ? result : null
+        setAudit(data)
+        const drafts = {}
+        if (data && data.review && Array.isArray(data.review.items)) {
+          const suspects = new Map((data.audit && data.audit.suspects ? data.audit.suspects : []).map((suspect) => [suspect.id, suspect]))
+          for (const item of data.review.items) {
+            const suspect = suspects.get(item.id)
+            drafts[item.id] = {
+              jp: item.jp || (suspect && suspect.current) || '',
+              zh: item.zh || '',
+            }
+          }
+        }
+        setAuditDrafts(drafts)
+      }
+
+      const auditNow = async () => {
+        if (!detail || translateBusyRef.current) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        translateBusyRef.current = true
+        setTranslateBusy(true)
+        setAuditBusy(true)
+        setTranslateNotice('AI 识别复核中…')
+        setTranslateError('')
+        let jobError = ''
+        try {
+          const payload = { dir }
+          if (llmRoute && llmRoute.active) {
+            payload.provider = llmRoute.active.provider
+            payload.model = llmRoute.active.model
+          }
+          let result
+          try {
+            result = await callApi('/review/audit', { method: 'POST', body: JSON.stringify(payload) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              const message = String(error && error.message ? error.message : error)
+              setNotice('识别复核失败：' + message)
+              setTranslateError(message)
+            }
+            return
+          }
+          if (result.error) {
+            if (projectStillCurrent(token, dir)) {
+              setNotice('识别复核失败：' + result.error)
+              setTranslateError(result.error)
+            }
+            return
+          }
+          if (result.jobId) setTranslateJobId(result.jobId)
+          setNotice('开始识别复核：复听可疑段并交给 AI 复核…')
+          const job = await waitForJob(result.jobId, {
+            onProgress: (currentJob) => {
+              if (activeProjectDir.current !== dir) return
+              setNotice('识别复核中：' + (currentJob.msg || currentJob.pct + '% ' + (currentJob.phase || '')))
+              setTranslateNotice(currentJob.msg || '识别复核中…')
+            },
+            onTransient: (message) => {
+              if (activeProjectDir.current === dir) setTranslateNotice('状态查询失败，正在重试…')
+              setNotice('识别复核状态查询失败：' + message + '，仍在重试…')
+            },
+          })
+          if (job.status === 'done') {
+            setNotice('识别复核完成，请在「识别复核」里确认候选')
+          } else if (job.status === 'failed') {
+            jobError = job.error || '未知错误'
+            setNotice('识别复核失败：' + jobError)
+          } else if (job.status === 'cancelled') {
+            setNotice('识别复核已取消')
+          }
+          if (activeProjectDir.current === dir) {
+            await openProject({ dir })
+            if (jobError) setTranslateError(jobError)
+          }
+        } finally {
+          translateBusyRef.current = false
+          setTranslateBusy(false)
+          setAuditBusy(false)
+          setTranslateNotice('')
+          setTranslateJobId('')
+        }
+      }
+
+      const auditApply = async (id, draft) => {
+        if (!detail || !beginAction('auditDecision')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        try {
+          let result
+          try {
+            result = await callApi('/review/audit/apply', {
+              method: 'POST',
+              body: JSON.stringify({
+                dir,
+                ids: [id],
+                jp: draft && draft.jp ? draft.jp.trim() : undefined,
+                zh: draft && draft.zh ? draft.zh.trim() : undefined,
+              }),
+            })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) setNotice('采用失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (result.error) {
+            setNotice('采用失败：' + result.error)
+            return
+          }
+          setNotice('已采用识别复核建议 ' + id + (result.total ? '（写入 ' + result.total + ' 处）' : ''))
+          await openProject({ dir })
+        } finally {
+          endAction('auditDecision')
+        }
+      }
+
+      const auditIgnore = async (id) => {
+        if (!detail || !beginAction('auditDecision')) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        try {
+          let result
+          try {
+            result = await callApi('/review/audit/decision', { method: 'POST', body: JSON.stringify({ dir, id, decision: 'ignored' }) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) setNotice('忽略失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (result.error) {
+            setNotice('忽略失败：' + result.error)
+            return
+          }
+          await loadAuditInfo(dir, token)
+          setNotice('已忽略 ' + id + ' 的复核建议')
+        } finally {
+          endAction('auditDecision')
+        }
+      }
+
       const translateNow = async (all) => {
         if (!detail || translateBusyRef.current) return
         const dir = detail.dir
@@ -1727,6 +1884,8 @@ window.__ModuleLoader__.load({
           setReview(null)
           setReviewBatch(null)
           setOverview(null)
+          setAudit(null)
+          setAuditDrafts({})
           return
         }
         setReview(status)
@@ -1842,6 +2001,7 @@ window.__ModuleLoader__.load({
         loadRoute(next.dir, token)
         loadHints(next.dir, token)
         loadReview(next.dir, undefined, token)
+        loadAuditInfo(next.dir, token)
       }
 
       const togglePin = async (project) => {
@@ -2109,6 +2269,12 @@ window.__ModuleLoader__.load({
       const iconButton = { ...chipButton, width: 26, padding: 0, justifyContent: 'center' }
     /** Between the tiny inline buttons and the main toolbar actions. */
     const medium = { ...button, padding: '4px 10px', fontSize: 12, minHeight: 30 }
+
+      const auditSuspects = audit && audit.audit && Array.isArray(audit.audit.suspects) ? audit.audit.suspects : []
+      const auditItems = audit && audit.review && Array.isArray(audit.review.items)
+        ? audit.review.items.filter((item) => item.action !== 'keep' && item.decision !== 'accepted' && item.decision !== 'ignored')
+        : []
+      const auditPending = auditItems.length
 
       return h(
         'div',
@@ -2495,6 +2661,11 @@ window.__ModuleLoader__.load({
                     { style: button, onClick: understandNow, disabled: editing || translateBusy || !review },
                     overviewBusy ? 'AI 通读中…' : overview ? '重新通读全片' : 'AI通读全片',
                   ),
+                  h(
+                    B,
+                    { style: button, onClick: auditNow, disabled: editing || translateBusy || !review },
+                    auditBusy ? 'AI 识别复核中…' : audit && audit.review ? '重新识别复核' : 'AI识别复核',
+                  ),
                   h(B, { style: quietButton, onClick: () => setAudioDialog(true) }, '删除音频'),
                 ),
                 !editing && review && review.batches > 0 && review.translated < review.batches
@@ -2673,6 +2844,67 @@ window.__ModuleLoader__.load({
                               '来源：' + (overview.source.kind === 'cues' ? '校对后的日文字幕' : '原始 ASR') + ' · ' + overview.source.chars + ' 字' + (overview.route ? ' · ' + overview.route.provider + '/' + overview.route.model : ''),
                             )
                           : null,
+                      ),
+                    )
+                  : null,
+                !editing && audit && audit.audit
+                  ? h(
+                      'details',
+                      { key: 'audit', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
+                      h('summary', { style: { cursor: 'pointer', fontSize: 11, color: tokens.accent, outline: 'none' } }, '识别复核 · ' + (auditPending ? '待确认 ' + auditPending + ' 项' : '没有待确认项')),
+                      h(
+                        'div',
+                        { style: { marginTop: 8 } },
+                        h('div', { style: { fontSize: 11, color: tokens.muted, lineHeight: 1.6 } },
+                          detail.cueCount > 0
+                            ? '项目已有字幕，识别复核建议不能再写入 asr.json；这里仅供查看。识别复核应在翻译前完成。'
+                            : '核对每项的日文、中文后再决定；可直接修改输入框内容。采用会修改原始转写，之后需要重新翻译。',
+                        ),
+                        auditItems.length === 0
+                          ? h('div', { style: { fontSize: 12, color: tokens.muted, marginTop: 6 } }, '没有待确认的识别复核项（重新识别复核会覆盖当前结果）。')
+                          : null,
+                        auditItems.map((item) => {
+                          const suspect = auditSuspects.find((entry) => entry.id === item.id)
+                          const draft = auditDrafts[item.id] || { jp: '', zh: '' }
+                          return h(
+                            'div',
+                            { key: item.id, style: { padding: '8px 0', borderTop: '1px solid ' + tokens.border } },
+                            h('div', { style: code }, item.id + ' · ' + (suspect ? Number(suspect.start).toFixed(2) + '–' + Number(suspect.end).toFixed(2) + 's' : '') + ' · ' + item.action + ' · ' + item.confidence),
+                            h('div', { style: { fontSize: 11, color: tokens.muted } }, '当前：' + ((suspect && suspect.current) || '（无字幕）')),
+                            item.reason ? h('div', { style: { fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '依据：' + item.reason) : null,
+                            suspect && suspect.candidates && suspect.candidates.length > 0
+                              ? h('div', { style: { ...code, color: tokens.muted, lineHeight: 1.6 } }, '复听候选：' + suspect.candidates.slice(0, 4).join(' ｜ '))
+                              : null,
+                            h('input', {
+                              style: { ...input, marginTop: 5, fontSize: 11 },
+                              placeholder: '建议日文（可修改）',
+                              value: draft.jp,
+                              disabled: detail.cueCount > 0,
+                              onChange: (event) => setAuditDrafts({ ...auditDrafts, [item.id]: { ...draft, jp: event.target.value } }),
+                            }),
+                            h('input', {
+                              style: { ...input, marginTop: 4, fontSize: 11 },
+                              placeholder: '中文译文（可修改）',
+                              value: draft.zh,
+                              disabled: detail.cueCount > 0,
+                              onChange: (event) => setAuditDrafts({ ...auditDrafts, [item.id]: { ...draft, zh: event.target.value } }),
+                            }),
+                            h(
+                              'div',
+                              { style: { display: 'flex', gap: 6, marginTop: 5, flexWrap: 'wrap' } },
+                              h(B, {
+                                style: primary,
+                                onClick: () => auditApply(item.id, draft),
+                                disabled: translateBusy || pendingActions.auditDecision || detail.cueCount > 0 || !draft.jp.trim(),
+                              }, '采用这条'),
+                              h(B, {
+                                style: small,
+                                onClick: () => auditIgnore(item.id),
+                                disabled: translateBusy || pendingActions.auditDecision,
+                              }, '忽略'),
+                            ),
+                          )
+                        }),
                       ),
                     )
                   : null,

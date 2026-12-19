@@ -19,6 +19,7 @@ import { resplitAll } from './resplit.js'
 import { scanQuality } from './quality.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
 import { loadHints, saveHints } from './hints.js'
+import { applyAuditReview, loadAudit, loadAuditReview, markAuditDecision, reviewAudit } from './audit.js'
 import { addSetTerm, createSet, deleteSet, effectiveSetIds, loadLibrary, loadLibraryAtRoot, removeSetHint, removeSetTerm, renameSet, saveSetHint, selectedHints, setDefault, updateSetTerm } from './library.js'
 
 import { fetchGlossaryText, fromCsv, glossaryPath, loadGlossary, mergeGlossary, saveGlossary, toCsv } from './glossary.js'
@@ -627,6 +628,86 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             }
           }, { projectDir: dir })
           return send(response, { jobId: job.id })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'GET' && path === '/review/audit') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        const project = resolve(dir)
+        return send(response, { audit: loadAudit(project), review: loadAuditReview(project) })
+      }
+
+      if (method === 'POST' && path === '/review/audit') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        if (!existsSync(join(dir, 'asr.json'))) return send(response, { error: '项目里没有识别结果' }, 400)
+        try {
+          const job = startJob('audit', `识别复核 ${basename(dir)}`, async (current) => {
+            current.report(4, 'audit', '正在定向复听可疑段…')
+            await runtime.auditCandidates(dir, {
+              model: runtime.modelName || DEFAULT_MODEL,
+              signal: current.signal,
+            })
+            current.report(78, 'audit', '正在结合全片摘要复核候选…')
+            const result = await reviewAudit(llm(), dir, {
+              provider: payload.provider,
+              model: payload.model,
+              signal: current.signal,
+            })
+            current.note(`audit: ${loadAudit(dir)?.suspects.length || 0} suspect(s), ${result.review.items.length} reviewed`)
+            return {
+              suspects: loadAudit(dir)?.suspects?.length || 0,
+              items: result.review.items.length,
+            }
+          }, { projectDir: dir })
+          return send(response, { jobId: job.id })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'POST' && path === '/review/audit/apply') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : payload.id ? [String(payload.id)] : []
+        if (ids.length === 0) return send(response, { error: 'ids is required' }, 400)
+        try {
+          const review = loadAuditReview(dir)
+          if (!review) return send(response, { error: '还没有识别复核结果' }, 400)
+          const overrideJp = typeof payload.jp === 'string' ? payload.jp.trim() : ''
+          const overrideZh = typeof payload.zh === 'string' ? payload.zh.trim() : ''
+          const effective = overrideJp
+            ? {
+                ...review,
+                items: review.items.map((item) => ids.includes(String(item.id))
+                  ? { ...item, jp: overrideJp, zh: overrideZh || item.zh, confidence: 'high' }
+                  : item),
+              }
+            : review
+          const result = applyAuditReview(dir, effective, { ids, minConfidence: 'low' })
+          for (const item of result.applied) markAuditDecision(dir, item.id, 'accepted')
+          return send(response, { ok: true, ...result })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'POST' && path === '/review/audit/decision') {
+        const payload = await readBody(request)
+        if (!payload.dir || !payload.id || !payload.decision) {
+          return send(response, { error: 'dir, id and decision are required' }, 400)
+        }
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        try {
+          return send(response, { ok: true, review: markAuditDecision(resolve(payload.dir), String(payload.id), payload.decision) })
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)
         }
