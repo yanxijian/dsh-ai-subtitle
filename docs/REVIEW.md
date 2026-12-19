@@ -59,7 +59,7 @@ correction,伊藤,伊東,ASR 误听
 5. **看结果提意见**：批次里每条 cue 下有意见输入框，也可以写整批意见；点「保存意见并重译本批」，意见会随下一次翻译一起交给模型。
 6. **导出字幕**：全部批次完成后，由项目行或弹窗里的按钮导出。
 
-Agent 侧对应 `subtitle_review` 的 `translate`（单批或 `all: true` 后台；`proofread: true` 会自动先做全片摘要）、`overview`（单独生成或 `refresh: true` 重新通读）与 `feedback`（写意见）等动作。
+Agent 侧对应 `subtitle_review` 的 `translate`（单批或 `all: true` 后台；`proofread: true` 会自动先做全片摘要，传 `overview: false` 可关闭摘要做对照）、`overview`（单独生成或 `refresh: true` 重新通读）与 `feedback`（写意见）等动作。
 
 手动兜底：折叠项「手动：复制批次 / 粘贴模型结果」保留，模型不可用或想用外部工具时仍可走这条路。
 

@@ -376,7 +376,8 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
   )
   const feedback = feedbackForBatch(projectDir, batch.id)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
-  const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode)
+  const overview = options.overview === false ? null : loadOverview(projectDir)
+  const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode, overview)
   const check = (candidate) => applyBatch(projectDir, {
     batch: batch.id,
     lines: candidate,

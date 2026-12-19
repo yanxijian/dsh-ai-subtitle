@@ -860,6 +860,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
                 concurrency: Number(payload.concurrency) || 1,
                 projectDir: dir,
                 mode,
+                overview: payload.overview === false ? false : undefined,
                 ...routeOptions,
                 signal: current.signal,
                 onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
@@ -875,7 +876,12 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             return send(response, { jobId: job.id, total })
           }
           const route = await resolveRoute(llm(), { ...routeOptions, projectDir: dir })
-          const result = await translateBatch(llm(), dir, { batch: payload.batch, route, mode })
+          const result = await translateBatch(llm(), dir, {
+            batch: payload.batch,
+            route,
+            mode,
+            overview: payload.overview === false ? false : undefined,
+          })
           return send(response, { ok: true, ...result })
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)

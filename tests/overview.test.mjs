@@ -173,6 +173,19 @@ describe('whole-program overview before proofreading', () => {
     }
   })
 
+  it('can disable the overview for a controlled proofreading comparison', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      const model = fakeModel('1|発話1|一\n2|発話2|二')
+      await translateBatch(model.ctx, fixture.dir, { mode: 'proofread', overview: false })
+      assert.equal(model.calls.length, 1)
+      assert.doesNotMatch(model.calls[0].messages[0].content[0].text, /全片通读摘要/)
+      assert.equal(existsSync(join(fixture.dir, 'overview.json')), false)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
   it('parses aliases and rejects a reply without a summary', () => {
     const parsed = parseOverviewReply(overviewJson)
     assert.deepEqual(parsed.people.map((person) => person.name), ['本多真梨子', '洲崎綾'])

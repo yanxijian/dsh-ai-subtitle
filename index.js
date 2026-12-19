@@ -214,6 +214,7 @@ export function apply(ctx, config = {}) {
       provider: { type: 'string', description: 'Model provider route; defaults to the first configured one.' },
       model: { type: 'string', description: 'Model id; defaults to the first model the provider lists.' },
       proofread: { type: 'boolean', description: 'For translate: also correct Japanese ASR errors before translating.' },
+      overview: { type: 'boolean', description: 'For translate: use the whole-program overview context (default true). Set false for a comparison without whole-program reading.' },
       refresh: { type: 'boolean', description: 'For overview: regenerate even when a saved whole-program overview already exists.' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
@@ -315,6 +316,7 @@ export function apply(ctx, config = {}) {
               projectDir: project,
               ...routeOptions,
               mode: args.proofread ? 'proofread' : 'translate',
+              overview: args.overview === false ? false : undefined,
               signal: current.signal,
               onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
               onProgress: (count, batch) => current.report(
@@ -327,7 +329,12 @@ export function apply(ctx, config = {}) {
           }, { projectDir: project })
           return `translate job started: ${job.id}\nremaining batches: ${before.remaining}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
         }
-        const result = await translateBatch(modelContext(), project, { ...routeOptions, batch: args.batch, mode: args.proofread ? 'proofread' : 'translate' })
+        const result = await translateBatch(modelContext(), project, {
+          ...routeOptions,
+          batch: args.batch,
+          mode: args.proofread ? 'proofread' : 'translate',
+          overview: args.overview === false ? false : undefined,
+        })
         if (result.done) return result.message
         return formatApply(result) + `\nmodel: ${result.route}`
       }

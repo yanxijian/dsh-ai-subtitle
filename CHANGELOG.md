@@ -14,6 +14,8 @@ the reasoning is the part that does not survive in the code.
   batch receives that context. It is generated automatically when proofreading
   is enabled without an overview, can be refreshed from the panel/tool, and
   very long transcripts are read in chunks and synthesized without truncation.
+  `overview: false` on a proofreading call disables the context for controlled
+  before/after comparisons.
 - Synthetic Node and Python regression suites covering coverage validation,
   automatic-translation boundaries, smart split, inline cue edits, runtime
   cancellation, migration, Python preflight and worker failure handling. CI
