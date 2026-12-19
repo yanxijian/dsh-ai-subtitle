@@ -4,6 +4,7 @@ import { writeJsonAtomic } from './atomic.js'
 import { describeCoverageErrors, validateCues } from './cues.js'
 import { normalizeTerminal } from './punct.js'
 import { applyCorrections, checkTerms, glossaryPath, loadGlossary, termsInText } from './glossary.js'
+import { overviewState } from './overview.js'
 import { CuesChangedError, cuesFingerprint } from './revisions.js'
 
 export const MAX_FRAGMENTS = 60
@@ -347,6 +348,7 @@ export function reviewStatus(projectDir, options = {}) {
     remaining: batches.length - translated,
     next: next ? next.batch.id : null,
     glossary: { path: glossary.path, exists: glossary.exists, strict: glossary.strict, terms: glossary.terms.length, corrections: glossary.corrections.length, errors: glossary.errors },
+    overview: overviewState(projectDir),
   }
 }
 
@@ -381,6 +383,12 @@ export function formatStatus(status) {
     `glossary: ${status.glossary.exists ? `${status.glossary.terms} terms, ${status.glossary.corrections} corrections, strict=${status.glossary.strict}` : 'not found, no terms enforced'}`,
   ]
   if (status.glossary.errors.length > 0) lines.push('glossary errors: ' + status.glossary.errors.join('; '))
+  if (status.overview && status.overview.exists) {
+    const overview = status.overview.overview
+    lines.push(`overview: ${status.overview.fresh ? 'up to date' : 'saved (transcript changed since it was generated)'}${overview.title ? ' · ' + overview.title : ''}`)
+  } else {
+    lines.push('overview: none (an AI overview is generated automatically before proofreading)')
+  }
   return lines.join('\n')
 }
 

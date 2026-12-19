@@ -283,4 +283,67 @@ describe('project-write revision guards', () => {
       fixture.cleanup()
     }
   })
+
+  it('generates and serves a whole-program overview before proofreading', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(3) })
+    const overview = JSON.stringify({
+      title: '测试节目',
+      summary: '主持人先请嘉宾聊近况，再读来信，最后宣传杂志。',
+      people: [{ name: '本多真梨子', role: '主持人' }, { name: '洲崎綾', aliases: ['あやっぺ'], role: '嘉宾' }],
+      terms: [{ jp: '手づくる', zh: '手造', note: '节目名' }],
+    })
+    try {
+      const model = fakeModel((request) => {
+        if (request.system.includes('资深主编')) return overview
+        return '1|発話1|一\n2|発話2|二\n3|発話3|三'
+      })
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: model.ctx })
+      const before = await call('GET', '/review/overview?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(before.status, 200, before.text)
+      assert.equal(before.body.exists, false)
+
+      const response = await call('POST', '/review/translate', {
+        dir: fixture.dir,
+        mode: 'proofread',
+        all: true,
+      })
+      assert.equal(response.status, 200, response.text)
+      const job = getJob(response.body.jobId)
+      await job.promise
+      assert.equal(job.status, 'done', job.error)
+      assert.equal(model.calls.length, 2, 'one overview call plus one proofreading batch')
+      assert.match(model.calls[0].system, /资深主编/)
+      assert.match(model.calls[1].messages[0].content[0].text, /全片通读摘要/)
+      assert.match(model.calls[1].messages[0].content[0].text, /测试节目/)
+
+      const after = await call('GET', '/review/overview?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(after.body.exists, true)
+      assert.equal(after.body.fresh, true)
+      assert.equal(after.body.overview.title, '测试节目')
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
+      assert.deepEqual(saved.map((cue) => cue.zh), ['一', '二', '三'])
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('creates a standalone overview job from the panel route', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      const model = fakeModel(JSON.stringify({ title: '通读测试', summary: '这是一次通读测试的内容摘要。' }))
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects, modelContext: model.ctx })
+      const response = await call('POST', '/review/overview', { dir: fixture.dir, refresh: true })
+      assert.equal(response.status, 200, response.text)
+      const job = getJob(response.body.jobId)
+      await job.promise
+      assert.equal(job.status, 'done', job.error)
+      assert.equal(job.result.title, '通读测试')
+      assert.equal(model.calls.length, 1)
+      const state = await call('GET', '/review/overview?dir=' + encodeURIComponent(fixture.dir))
+      assert.equal(state.body.exists, true)
+      assert.equal(state.body.overview.summary, '这是一次通读测试的内容摘要。')
+    } finally {
+      fixture.cleanup()
+    }
+  })
 })

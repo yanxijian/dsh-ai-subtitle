@@ -7,7 +7,8 @@ import { registerApi } from './src/api.js'
 import { cancelAll, getJob, listJobs, waitJob, describeJob, startJob } from './src/jobs.js'
 import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
-import { resolveRoute, translateBatch, translateRemaining } from './src/llm.js'
+import { resolveRoute, summarizeProject, translateBatch, translateRemaining } from './src/llm.js'
+import { loadOverview, overviewMarkdown, overviewPath } from './src/overview.js'
 import { resplitAll } from './src/resplit.js'
 import { cuesFingerprint } from './src/revisions.js'
 import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
@@ -198,10 +199,10 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(defineTool({
     name: 'subtitle_review',
     description:
-      'Batch workflow for bilingual cues. "translate" translates a batch (or every remaining batch as a background job) through the DSH model service, using glossary.json and the saved feedback notes; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
+      'Batch workflow for bilingual cues. "overview" asks the model to read the whole transcript and save a whole-program context summary; "translate" translates a batch (or every remaining batch as a background job), using glossary.json, saved feedback and the overview, and proofreading automatically creates the overview first when missing; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
     parameters: {
       project: { type: 'string', required: true, description: 'Absolute path of the project directory (contains asr.json and cues.json).' },
-      action: { type: 'string', required: true, description: 'One of "status", "next", "apply", "report", "translate", "feedback", "merge", "split", "resplit".' },
+      action: { type: 'string', required: true, description: 'One of "overview", "status", "next", "apply", "report", "translate", "feedback", "merge", "split", "resplit".' },
       batch: { type: 'string', description: 'Batch id such as "61-120". Required for apply; optional for next to re-open a specific batch.' },
       lines: { type: 'string', description: 'For apply: the returned lines, one per cue, formatted "from-to|jp|zh".' },
       glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
@@ -213,12 +214,26 @@ export function apply(ctx, config = {}) {
       provider: { type: 'string', description: 'Model provider route; defaults to the first configured one.' },
       model: { type: 'string', description: 'Model id; defaults to the first model the provider lists.' },
       proofread: { type: 'boolean', description: 'For translate: also correct Japanese ASR errors before translating.' },
+      refresh: { type: 'boolean', description: 'For overview: regenerate even when a saved whole-program overview already exists.' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
       const project = resolve(args.project)
       if (!existsSync(project)) throw new Error(`project directory not found: ${project}`)
       const options = { batch: args.batch, glossary: args.glossary, allowEmpty: Boolean(args.allowEmpty) }
+
+      if (args.action === 'overview') {
+        const existing = loadOverview(project)
+        if (existing && !args.refresh) {
+          return `overview already exists (${overviewPath(project)}); pass refresh:true to read the program again\n\n` + overviewMarkdown(existing)
+        }
+        const result = await summarizeProject(modelContext(), project, {
+          provider: args.provider,
+          model: args.model,
+          refresh: Boolean(args.refresh),
+        })
+        return `overview written: ${result.path}\nmodel: ${result.route.provider}/${result.route.model}\n\n` + overviewMarkdown(result.overview)
+      }
 
       if (args.action === 'status') return formatStatus(reviewStatus(project, options))
       if (args.action === 'report') return formatReport(reviewReport(project, options))
@@ -294,13 +309,19 @@ export function apply(ctx, config = {}) {
         if (args.all) {
           const before = reviewStatus(project)
           const job = startJob('translate', `翻译 ${args.project}`, async (current) => {
+            const baseline = args.proofread ? 10 : 0
             const result = await translateRemaining(modelContext(), project, {
               concurrency: Number(args.concurrency) || 1,
               projectDir: project,
               ...routeOptions,
               mode: args.proofread ? 'proofread' : 'translate',
               signal: current.signal,
-              onProgress: (count, batch) => current.report(before.remaining ? (count / before.remaining) * 100 : 50, 'translate', `批次 ${batch}`),
+              onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
+              onProgress: (count, batch) => current.report(
+                before.remaining ? baseline + (100 - baseline) * (count / before.remaining) : 50,
+                'translate',
+                `批次 ${batch}`,
+              ),
             })
             return { batches: result.batches, route: result.route, remaining: reviewStatus(project).remaining }
           }, { projectDir: project })

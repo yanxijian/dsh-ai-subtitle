@@ -7,7 +7,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-ai-subtitle.svg)](https://www.npmjs.com/package/dsh-ai-subtitle)
 [![Node](https://img.shields.io/badge/Node-22%2B-brightgreen.svg)](https://nodejs.org/)
 
-<!-- translated-from: README.md sha256:24b126ef81da -->
+<!-- translated-from: README.md sha256:4d669b140566 -->
 
 A subtitle plugin for DeepSeek Harness (DSH) that turns Japanese video into bilingual
 Japanese/Chinese SRT files. The plugin installs every runtime component it needs
@@ -40,6 +40,7 @@ video/audio ──ffmpeg──▶ 16 kHz wav ──energy VAD + Whisper──▶
   glossary imports and exports as CSV and rewrites misheard names deterministically.
 - **Japanese proofreading**: an optional pass corrects ASR errors (homophones, dropped words,
   broken sentences) before translating and reports how many lines changed.
+- **Whole-program overview**: optionally the model first reads the entire transcript and saves a synopsis, people, works, terms, topics, tone and uncertain ASR spots to `overview.json` / `overview.md`; every proofreading batch then uses that context. No Japanese knowledge is needed, and “AI overview” can also be run separately from the toolbar.
 - **Projects folder**: defaults to Documents, can be moved with the existing projects, and opens
   in the file manager from the panel.
 - **Recent files**: the media picker expands into recent files and folders.
@@ -64,8 +65,10 @@ first run:
 2. **Transcribe**: pick a video or audio file and start. The task card shows progress and
    can be cancelled; the project appears in the list when done.
 3. **Translate**: open the project, pick a model, then **Translate this batch** or
-   **Translate all remaining**. Tick **Also proofread the Japanese** to correct ASR
-   errors first.
+   **Translate all remaining**. Keep **AI reads the whole program, then proofreads the Japanese**
+   checked (default): if no overview exists, the model reads the transcript first and then
+   proofreads and translates each batch with its synopsis, people and names. **Concurrent
+   translation** is off by default; turn it on for speed.
 4. **Review**: **Edit cues** changes Japanese or Chinese text, splits and merges cues, nudges
    timing by 0.1 s and deletes lines you do not want; notes attached to a cue or a batch
    are re-applied with **Save notes and retranslate**.
@@ -73,7 +76,8 @@ first run:
 
 **Background and glossary** in the same dialog carries tags and a note into every
 translation prompt — names, works and tone belong there. The glossary imports pasted CSV
-and exports the same format.
+and exports the same format. The toolbar’s **AI overview** button can generate or refresh
+`overview.md` separately.
 
 ### Notes
 

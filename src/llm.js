@@ -4,6 +4,21 @@ import { writeJsonAtomic } from './atomic.js'
 import { feedbackForBatch } from './feedback.js'
 import { loadHints } from './hints.js'
 import { glossaryPath, loadGlossary, termsInText } from './glossary.js'
+import {
+  CHUNK_SYSTEM_PROMPT,
+  OVERVIEW_VERSION,
+  OVERVIEW_SYSTEM_PROMPT,
+  buildChunkNotesPrompt,
+  buildOverviewPrompt,
+  buildOverviewSynthesisPrompt,
+  loadOverview,
+  overviewPath,
+  overviewPromptLines,
+  overviewTranscript,
+  parseOverviewReply,
+  saveOverview,
+  splitTranscript,
+} from './overview.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, salvageLines } from './review.js'
 import { cuesFingerprint } from './revisions.js'
 
@@ -141,7 +156,7 @@ async function completeOnce(ctx, route, request, reasoningEffort) {
       provider: route.provider,
       model: route.model,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-      system: SYSTEM_PROMPT,
+      system: request.system || SYSTEM_PROMPT,
       messages: [{ role: 'user', content: [{ type: 'text', text: request.prompt }] }],
       temperature: 0.2,
       maxTokens: request.maxTokens || 8192,
@@ -190,8 +205,8 @@ export async function completeText(ctx, route, request = {}) {
   }
 }
 
-/** The prompt for one batch: glossary, feedback, and the lines to translate. */
-export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, hints, mode = 'translate') {
+/** The prompt for one batch: whole-program overview, glossary, feedback, and the lines to translate. */
+export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, hints, mode = 'translate', overview = loadOverview(projectDir)) {
   const context = hints || loadHints(projectDir)
   const block = renderBatch(batch, fragments, cues, glossary)
   const jpText = fragments.slice(batch.from - 1, batch.to).map((item) => item.text).join('')
@@ -201,6 +216,11 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
     lines.push('视频背景（翻译与校对时保持这个方向）：')
     if (context.tags.length > 0) lines.push('- 标签：' + context.tags.join('、'))
     if (context.note) lines.push('- 说明：' + context.note)
+    lines.push('')
+  }
+  if (overview) {
+    lines.push('全片通读摘要（已由 AI 先通读完整内容；用于判断上下文、人物关系和听写错误。摘要不是台词，不要照抄或往字幕里补充内容）：')
+    lines.push(...overviewPromptLines(overview))
     lines.push('')
   }
   lines.push('术语表（必须遵守）：')
@@ -218,6 +238,10 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
     lines.push('- 输出的 jp 必须是校正后的日文。')
     lines.push('- 日文里的半角 ? 和 ! 请写成全角「？」「！」。')
     lines.push('- 仍然必须逐行给出中文译文：每行格式是 from-to|校正后的日文|中文，不能只有日文列。')
+    if (overview) {
+      lines.push('- 校对前已通读全片。请用上面的全片摘要、人物、专名和上下文线索，回头校正本批中明显被听错的同音字、人名、作品名和固定说法；核对同一人物、昵称、专名的写法是否统一。')
+      lines.push('- 全片摘要只用于判断，不是台词；摘要与本批文本不一致时，以本批原文和全片上下文共同判断，绝不要凭摘要补出原音频没有说的内容。')
+    }
   }
   lines.push('', '待翻译：', block)
   const rowCount = block.split(/\r?\n/).filter((line) => /^\d/.test(line)).length
@@ -235,6 +259,95 @@ function stripFence(text) {
     .replace(/^```[a-z]*\s*/i, '')
     .replace(/\s*```$/, '')
     .trim()
+}
+
+/**
+ * Read the whole program and write a compact editorial overview. This is a
+ * separate call from translation because a batch alone cannot see who the guest
+ * is, which works are being discussed, or how a misheard name recurs elsewhere.
+ */
+export async function summarizeProject(ctx, projectDir, options = {}) {
+  const transcript = overviewTranscript(projectDir)
+  const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
+  const hints = loadHints(projectDir)
+  const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
+  const chunks = splitTranscript(transcript.segments)
+  const progress = (pct, message) => {
+    if (options.onProgress) options.onProgress(Math.max(0, Math.min(100, pct)), message)
+  }
+
+  progress(8, `通读全片：${transcript.segments.length} 条，${transcript.chars} 字`)
+  const notes = []
+  if (chunks.length > 1) {
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (options.signal && options.signal.aborted) throw new Error('已取消')
+      const message = `通读全片：第 ${index + 1}/${chunks.length} 段`
+      progress(10 + 55 * (index / chunks.length), message)
+      const prompt = buildChunkNotesPrompt(chunks[index], index, chunks.length, { hints, glossary })
+      const text = await completeText(ctx, route, {
+        system: CHUNK_SYSTEM_PROMPT,
+        prompt,
+        maxTokens: 1800,
+        signal: options.signal,
+      })
+      notes.push({ from: chunks[index].from, to: chunks[index].to, notes: text })
+    }
+  }
+
+  const prompt = chunks.length > 1
+    ? buildOverviewSynthesisPrompt(notes, transcript, { hints, glossary })
+    : buildOverviewPrompt(transcript, { hints, glossary })
+  progress(72, '通读全片：整理内容摘要与人物专名…')
+  let raw = await completeText(ctx, route, {
+    system: OVERVIEW_SYSTEM_PROMPT,
+    prompt,
+    maxTokens: 6000,
+    signal: options.signal,
+  })
+  let parsed
+  try {
+    parsed = parseOverviewReply(raw)
+  } catch (error) {
+    const reason = String(error && error.message ? error.message : error)
+    progress(82, '全片摘要格式需要修复，重新整理…')
+    raw = await completeText(ctx, route, {
+      system: OVERVIEW_SYSTEM_PROMPT,
+      prompt: `${prompt}\n\n上一次回复无法解析（${reason}）。请直接返回一个修复后的合法 JSON 对象，不要解释、不要 Markdown：\n${String(raw || '').slice(0, 5000)}`,
+      maxTokens: 6000,
+      signal: options.signal,
+    })
+    parsed = parseOverviewReply(raw)
+  }
+
+  const existing = loadOverview(projectDir)
+  const now = new Date().toISOString()
+  const overview = {
+    version: OVERVIEW_VERSION,
+    ...parsed,
+    createdAt: existing && existing.createdAt ? existing.createdAt : now,
+    updatedAt: now,
+    route: { provider: route.provider, model: route.model },
+    source: {
+      kind: transcript.source,
+      hash: transcript.hash,
+      fragments: transcript.fragments,
+      chars: transcript.chars,
+      chunks: chunks.length,
+    },
+  }
+  saveOverview(projectDir, overview)
+  progress(100, '全片摘要已生成')
+  return { overview, route, path: overviewPath(projectDir), generated: true }
+}
+
+/** Reuse a saved overview unless the caller explicitly asks to read the program again. */
+export async function ensureOverview(ctx, projectDir, options = {}) {
+  const existing = options.refresh === true ? null : loadOverview(projectDir)
+  if (existing) {
+    return { overview: existing, route: existing.route || null, path: overviewPath(projectDir), generated: false }
+  }
+  const result = await summarizeProject(ctx, projectDir, options)
+  return { ...result, generated: true }
 }
 
 /**
@@ -318,7 +431,15 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
 
 /** Translate one batch and write it immediately (used by the single-batch tool). */
 export async function translateBatch(ctx, projectDir, options = {}) {
-  const prepared = await prepareBatchLines(ctx, projectDir, options)
+  // Proofreading needs whole-program context, so create the overview first if
+  // it is missing. A saved overview is reused; explicit refresh lives on the
+  // overview action/route.
+  let route = options.route
+  if (options.mode === 'proofread' && options.overview !== false) {
+    route = route || (await resolveRoute(ctx, { ...options, projectDir }))
+    await ensureOverview(ctx, projectDir, { ...options, route })
+  }
+  const prepared = await prepareBatchLines(ctx, projectDir, { ...options, ...(route ? { route } : {}) })
   if (prepared.done) return prepared
   const applied = applyBatch(projectDir, {
     batch: prepared.batch.id,
@@ -336,6 +457,13 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
   const batches = planBatches(fragments, cues)
   const pending = batches.filter((batch) => !batchState(batch, cues).translated).map((batch) => batch.id)
   if (pending.length === 0) return { batches: [], route: `${route.provider}/${route.model}` }
+
+  // Read the whole transcript once before any batch proofreading starts. This
+  // happens before the worker pool so concurrent batches all share the same
+  // overview and only one summarization call is made.
+  if (options.mode === 'proofread' && options.overview !== false) {
+    await ensureOverview(ctx, projectDir, { ...options, route, onProgress: options.onOverview })
+  }
 
   const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 1, 8))
   const results = new Array(pending.length)

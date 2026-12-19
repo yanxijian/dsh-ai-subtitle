@@ -13,7 +13,8 @@ import { makeRoom } from './export-name.js'
 import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
-import { buildPrompt, resolveRoute, saveRoute, translateBatch, translateRemaining } from './llm.js'
+import { resolveRoute, saveRoute, summarizeProject, translateBatch, translateRemaining } from './llm.js'
+import { loadOverview, overviewState } from './overview.js'
 import { resplitAll } from './resplit.js'
 import { scanQuality } from './quality.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
@@ -589,6 +590,48 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         }
       }
 
+      if (method === 'GET' && path === '/review/overview') {
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        try {
+          return send(response, overviewState(resolve(dir)))
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
+      if (method === 'POST' && path === '/review/overview') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        const dir = resolve(payload.dir)
+        const existing = loadOverview(dir)
+        if (payload.refresh === false && existing) {
+          return send(response, { ok: true, generated: false, overview: existing, stale: !overviewState(dir).fresh })
+        }
+        try {
+          const job = startJob('overview', `通读全片 ${basename(dir)}`, async (current) => {
+            current.report(0, 'overview', '准备通读全片…')
+            const result = await summarizeProject(llm(), dir, {
+              provider: payload.provider,
+              model: payload.model,
+              signal: current.signal,
+              onProgress: (pct, message) => current.report(pct, 'overview', message),
+            })
+            current.note(`overview generated with ${result.route.provider}/${result.route.model}`)
+            return {
+              route: `${result.route.provider}/${result.route.model}`,
+              path: result.path,
+              title: result.overview.title,
+            }
+          }, { projectDir: dir })
+          return send(response, { jobId: job.id })
+        } catch (error) {
+          return send(response, { error: String(error.message || error) }, 400)
+        }
+      }
+
       if (method === 'GET' && path === '/review/next') {
         const dir = url.searchParams.get('dir')
         if (!dir) return send(response, { error: 'dir is required' }, 400)
@@ -806,20 +849,24 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const dir = resolve(payload.dir)
         const routeOptions = { provider: payload.provider, model: payload.model }
         try {
+          const mode = payload.mode === 'proofread' ? 'proofread' : 'translate'
           if (payload.all) {
             const before = reviewStatus(dir)
             const total = before.remaining
             const job = startJob('translate', `翻译 ${basename(dir)}`, async (current) => {
               const progress = { done: 0 }
+              const baseline = mode === 'proofread' ? 10 : 0
               const result = await translateRemaining(llm(), dir, {
                 concurrency: Number(payload.concurrency) || 1,
                 projectDir: dir,
-                mode: payload.mode === 'proofread' ? 'proofread' : 'translate',
+                mode,
                 ...routeOptions,
                 signal: current.signal,
+                onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
                 onProgress: (count, batch) => {
                   progress.done = count
-                  current.report(total ? (count / total) * 100 : 50, 'translate', `${count}/${total} 批 · 第 ${batch} 句`)
+                  const pct = total ? baseline + (100 - baseline) * (count / total) : 50
+                  current.report(pct, 'translate', `${count}/${total} 批 · 第 ${batch} 句`)
                 },
               })
               current.note(`translated ${result.batches.length} batch(es) with ${result.route}`)
@@ -828,7 +875,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             return send(response, { jobId: job.id, total })
           }
           const route = await resolveRoute(llm(), { ...routeOptions, projectDir: dir })
-          const result = await translateBatch(llm(), dir, { batch: payload.batch, route, mode: payload.mode === 'proofread' ? 'proofread' : 'translate' })
+          const result = await translateBatch(llm(), dir, { batch: payload.batch, route, mode })
           return send(response, { ok: true, ...result })
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)

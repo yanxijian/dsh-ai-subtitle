@@ -8,6 +8,12 @@ the reasoning is the part that does not survive in the code.
 
 ### Added
 
+- Whole-program overview before proofreading: the model reads the full
+  transcript first and saves `overview.json` / `overview.md` (synopsis, people,
+  works, terms, topics, tone and uncertain ASR spots), then every proofreading
+  batch receives that context. It is generated automatically when proofreading
+  is enabled without an overview, can be refreshed from the panel/tool, and
+  very long transcripts are read in chunks and synthesized without truncation.
 - Synthetic Node and Python regression suites covering coverage validation,
   automatic-translation boundaries, smart split, inline cue edits, runtime
   cancellation, migration, Python preflight and worker failure handling. CI

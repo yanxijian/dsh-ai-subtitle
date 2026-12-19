@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-19b'
+    const BUILD = 'ui-2026-12-19c'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -516,6 +516,8 @@ window.__ModuleLoader__.load({
       const [editHint, setEditHint] = useState(null)
       const [setTitleDraft, setSetTitleDraft] = useState('')
       const [proofread, setProofread] = useState(true)
+      const [overview, setOverview] = useState(null)
+      const [overviewBusy, setOverviewBusy] = useState(false)
       const [fastTranslate, setFastTranslate] = useState(false)
       const [feedbackDraft, setFeedbackDraft] = useState({})
       const [batchNote, setBatchNote] = useState('')
@@ -1388,6 +1390,81 @@ window.__ModuleLoader__.load({
         setLlmRoute((current) => (current ? { ...current, active: { provider, model } } : { providers: [], active: { provider, model } }))
       }
 
+      const understandNow = async () => {
+        if (!detail || translateBusyRef.current) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        translateBusyRef.current = true
+        setTranslateBusy(true)
+        setOverviewBusy(true)
+        setTranslateNotice('AI 通读全片中…')
+        setTranslateError('')
+        let jobError = ''
+        try {
+          const payload = { dir, refresh: true }
+          if (llmRoute && llmRoute.active) {
+            payload.provider = llmRoute.active.provider
+            payload.model = llmRoute.active.model
+          }
+          let result
+          try {
+            result = await callApi('/review/overview', { method: 'POST', body: JSON.stringify(payload) })
+          } catch (error) {
+            if (projectStillCurrent(token, dir)) {
+              const message = String(error && error.message ? error.message : error)
+              setNotice('通读全片失败：' + message)
+              setTranslateError(message)
+            }
+            return
+          }
+          if (result.error) {
+            if (projectStillCurrent(token, dir)) {
+              setNotice('通读全片失败：' + result.error)
+              setTranslateError(result.error)
+            }
+            return
+          }
+          if (!result.jobId) {
+            if (projectStillCurrent(token, dir)) {
+              setNotice('已生成全片摘要')
+              await openProject({ dir })
+            }
+            return
+          }
+          setTranslateJobId(result.jobId)
+          setNotice('开始 AI 通读全片，整理人物、专名和内容摘要…')
+          const job = await waitForJob(result.jobId, {
+            onProgress: (currentJob) => {
+              if (activeProjectDir.current !== dir) return
+              setNotice('AI 通读中：' + (currentJob.msg || currentJob.pct + '% ' + (currentJob.phase || '')))
+              setTranslateNotice(currentJob.msg || 'AI 通读中…')
+            },
+            onTransient: (message) => {
+              if (activeProjectDir.current === dir) setTranslateNotice('状态查询失败，正在重试…')
+              setNotice('通读状态查询失败：' + message + '，仍在重试…')
+            },
+          })
+          if (job.status === 'done') {
+            setNotice('全片摘要已生成；勾选「AI 先通读全片，再校正日文」后翻译会自动带入全片语境')
+          } else if (job.status === 'failed') {
+            jobError = job.error || '未知错误'
+            setNotice('通读全片失败：' + jobError)
+          } else if (job.status === 'cancelled') {
+            setNotice('通读全片已取消')
+          }
+          if (activeProjectDir.current === dir) {
+            await openProject({ dir })
+            if (jobError) setTranslateError(jobError)
+          }
+        } finally {
+          translateBusyRef.current = false
+          setTranslateBusy(false)
+          setOverviewBusy(false)
+          setTranslateNotice('')
+          setTranslateJobId('')
+        }
+      }
+
       const translateNow = async (all) => {
         if (!detail || translateBusyRef.current) return
         const dir = detail.dir
@@ -1649,9 +1726,11 @@ window.__ModuleLoader__.load({
         if (status.error) {
           setReview(null)
           setReviewBatch(null)
+          setOverview(null)
           return
         }
         setReview(status)
+        setOverview(status.overview && status.overview.exists ? status.overview.overview : null)
         const wanted = batchId || status.next
         if (!wanted) {
           setReviewBatch(null)
@@ -1727,6 +1806,7 @@ window.__ModuleLoader__.load({
           setDraft([])
           setReview(null)
           setReviewBatch(null)
+          setOverview(null)
           setReviewInput('')
           setFeedbackDraft({})
           setBatchNote('')
@@ -2410,6 +2490,11 @@ window.__ModuleLoader__.load({
                   h(B, { style: button, onClick: () => setMergeDialog(true), disabled: editing || translateBusy || pendingActions.tidy }, '整理字幕'),
                   h(B, { style: button, onClick: resplitNow, disabled: editing || translateBusy }, '智能拆分'),
                   h(B, { style: button, onClick: openQuality, disabled: !detail.cueList || detail.cueList.length === 0 }, '质量报告'),
+                  h(
+                    B,
+                    { style: button, onClick: understandNow, disabled: editing || translateBusy || !review },
+                    overviewBusy ? 'AI 通读中…' : overview ? '重新通读全片' : 'AI通读全片',
+                  ),
                   h(B, { style: quietButton, onClick: () => setAudioDialog(true) }, '删除音频'),
                 ),
                 !editing && review && review.batches > 0 && review.translated < review.batches
@@ -2464,16 +2549,16 @@ window.__ModuleLoader__.load({
                                   setNotice('取消请求失败：' + (result.error || '任务已结束或不存在'))
                                   return
                                 }
-                                setNotice('已请求取消翻译')
+                                setNotice(overviewBusy ? '已请求取消通读' : '已请求取消翻译')
                               },
-                            }, '停止翻译')
+                            }, overviewBusy ? '停止通读' : '停止翻译')
                           : null,
                         h(B, { style: small, onClick: () => loadReview(detail.dir) }, '刷新进度'),
                         h(
                           'label',
                           { style: { display: 'flex', gap: 4, alignItems: 'center', fontSize: 11, color: tokens.muted } },
                           h('input', { type: 'checkbox', checked: proofread, onChange: (event) => setProofread(event.target.checked) }),
-                          '同时校正日文识别',
+                          'AI 先通读全片，再校正日文',
                         ),
                         h(
                           'label',
@@ -2482,6 +2567,13 @@ window.__ModuleLoader__.load({
                           '并发翻译（更快，可能触发限流）',
                         ),
                       ),
+                      proofread
+                        ? h(
+                            'div',
+                            { style: { marginTop: 6, fontSize: 10, color: tokens.muted, lineHeight: 1.6 } },
+                            '勾选后，如果还没有全片摘要，会先用 AI 通读整片，整理内容梗概、人物关系和专名，再带着这些信息逐批校正日文并翻译；不需要你懂日语。',
+                          )
+                        : null,
                       translateError
                         ? h(
                             'div',
@@ -2559,6 +2651,31 @@ window.__ModuleLoader__.load({
                       h('div', { style: { ...code, color: review && review.batches > 0 ? tokens.ok : tokens.muted, marginBottom: 8 } }, review && review.batches > 0 ? '已全部翻译完成，可以导出字幕了' : '还没有字幕内容，点上面的「自动翻译本批」开始'),
                       h(B, { style: primary, onClick: () => exportSrt(), disabled: pendingActions.exportSrt }, '导出字幕'),
                     ),
+                overview && !editing
+                  ? h(
+                      'details',
+                      { key: 'overview', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
+                      h('summary', { style: { cursor: 'pointer', fontSize: 11, color: tokens.accent, outline: 'none' } }, 'AI 全片摘要 · ' + (overview.title || '已通读全片')),
+                      h(
+                        'div',
+                        { style: { marginTop: 8, fontSize: 12, lineHeight: 1.8, userSelect: 'text' } },
+                        h('div', null, overview.summary),
+                        overview.people && overview.people.length > 0
+                          ? h('div', { style: { marginTop: 6 } }, '人物：' + overview.people.map((person) => person.name + (person.role ? '（' + person.role + '）' : '')).join('；'))
+                          : null,
+                        overview.terms && overview.terms.length > 0
+                          ? h('div', { style: { marginTop: 6 } }, '专名：' + overview.terms.map((term) => (term.jp || term.name || '') + (term.zh ? ' → ' + term.zh : '')).join('；'))
+                          : null,
+                        overview.source
+                          ? h(
+                              'div',
+                              { style: { ...code, marginTop: 8 } },
+                              '来源：' + (overview.source.kind === 'cues' ? '校对后的日文字幕' : '原始 ASR') + ' · ' + overview.source.chars + ' 字' + (overview.route ? ' · ' + overview.route.provider + '/' + overview.route.model : ''),
+                            )
+                          : null,
+                      ),
+                    )
+                  : null,
                 h('input', {
                   key: 'import',
                   style: { ...input, marginTop: 8 },
