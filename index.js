@@ -9,7 +9,7 @@ import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
 import { resolveRoute, summarizeProject, translateBatch, translateRemaining } from './src/llm.js'
 import { loadOverview, overviewMarkdown, overviewPath } from './src/overview.js'
-import { applyAuditReview, loadAudit, loadAuditReview, reviewAudit } from './src/audit.js'
+import { applyAuditReview, loadAudit, loadAuditReview, markAuditDecision, reviewAudit } from './src/audit.js'
 import { resplitAll } from './src/resplit.js'
 import { cuesFingerprint } from './src/revisions.js'
 import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
@@ -277,6 +277,7 @@ export function apply(ctx, config = {}) {
           const result = applyAuditReview(project, review, {
             minConfidence: args.minConfidence || 'high',
           })
+          for (const item of result.applied) markAuditDecision(project, item.id, 'accepted')
           lines.push(`applied: ${result.total} transcript fix(es)` + (result.applied.length ? ': ' + result.applied.map((item) => item.id).join(', ') : ''))
         } else {
           lines.push('not applied (pass apply:true to modify raw asr.json)')
