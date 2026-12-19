@@ -37,6 +37,14 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- Audit application no longer treats a few hundredths of a second of VAD
+  padding overlap as the whole adjacent caption: a replacement must cover at
+  least half of the shorter span. This prevents accepting a gap/replacement
+  from swallowing the preceding or following subtitle. `auditApplied` now
+  accumulates instead of being overwritten by the latest accepted item.
+- Audit confirmation shows the neighbouring captions and warns that low/medium
+  confidence suggestions should not be accepted blindly; review suggestions are
+  instructed not to repeat text already present in adjacent cues.
 - Runtime installation now detects an existing per-user Python 3.12 and adopts
   a verified 64-bit interpreter through `overrides.python`, instead of running
   the official installer in place and silently upgrading that interpreter.

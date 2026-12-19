@@ -45,7 +45,7 @@ export function auditReviewSystemPrompt() {
     '规则：',
     '1. 只处理给定可疑段；不要改动无关的日文，也不要凭空补没有说过的内容。',
     '2. action: "keep" 表示当前字幕基本可用；"replace" 表示当前字幕需整体替换；"insert" 表示当前没有字幕、需要新增；"uncertain" 表示无法确认。',
-    '3. jp 必须是覆盖该可疑时间范围的完整日文（replace 时保留其中正确的旧文字，并补上遗漏或修正误听）；insert 时写新增日文；keep/uncertain 可留空。',
+    '3. jp 只能替换当前字幕本身（replace）或只写新增文字（insert）；不要包含前文/后文中已经存在的句子。复听候选若把相邻句也带进来，请把相邻句部分删掉。keep/uncertain 可留空。',
     '4. zh 用自然中文口语翻译 jp；keep/uncertain 可留空。',
     '5. confidence 只能 high|medium|low。只有文本、复听候选和上下文都一致时才标 high；没有把握就 low。',
     '6. 候选都不通顺时，不要直接放弃：若某个读音相近、符合语境或常见笑点的词更合理，把它写入 jp 作为低/中置信候选，action 仍可填 uncertain；该项不会自动应用，只供确认。',
@@ -235,7 +235,14 @@ export function applyAuditReview(projectDir, review, options = {}) {
     if (!suspect) continue
     const start = Number(suspect.start)
     const end = Number(suspect.end)
-    const overlapping = fragments.filter((fragment) => fragment.end > start + 0.05 && fragment.start < end - 0.05)
+    // VAD padding makes adjacent captions overlap by a few hundredths of a
+    // second. Requiring a substantial share of the shorter span keeps an
+    // audit replacement from swallowing the preceding/following line.
+    const overlapping = fragments.filter((fragment) => {
+      const overlap = Math.min(Number(fragment.end), end) - Math.max(Number(fragment.start), start)
+      const shorter = Math.min(Number(fragment.end) - Number(fragment.start), end - start)
+      return overlap > 0.05 && shorter > 0 && overlap >= shorter * 0.5
+    })
     const replacement = {
       start: overlapping.length > 0 ? Math.min(start, ...overlapping.map((fragment) => Number(fragment.start))) : start,
       end: overlapping.length > 0 ? Math.max(end, ...overlapping.map((fragment) => Number(fragment.end))) : end,
@@ -249,7 +256,10 @@ export function applyAuditReview(projectDir, review, options = {}) {
   fragments.sort((left, right) => Number(left.start) - Number(right.start) || Number(left.end) - Number(right.end))
   if (applied.length > 0) {
     asr.fragments = fragments
-    asr.auditApplied = applied
+    const previous = Array.isArray(asr.auditApplied) ? asr.auditApplied : []
+    const byId = new Map(previous.map((item) => [item.id, item]))
+    for (const item of applied) byId.set(item.id, item)
+    asr.auditApplied = [...byId.values()]
     writeJsonAtomic(asrPath, asr, { indent: 1, backups: 3 })
   }
   return { applied, total: applied.length }

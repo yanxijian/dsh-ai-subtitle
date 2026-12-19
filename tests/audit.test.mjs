@@ -151,6 +151,57 @@ describe('recognition audit review and apply', () => {
     }
   })
 
+  it('does not swallow neighboring captions through tiny source-timing overlaps', () => {
+    const fragments = [
+      { start: 21.14, end: 23.58, text: 'よろしくお願いします' },
+      { start: 25.26, end: 31.1, text: 'そんなすぐ自分のフリートークとかなくゲスト呼んでいいの?' },
+      { start: 31.1, end: 31.94, text: 'ないから' },
+    ]
+    const fixture = projectFixture({ fragments })
+    try {
+      const audit = auditFixture()
+      audit.suspects[0].start = 23.5
+      audit.suspects[0].end = 25.3
+      audit.suspects[0].current = ''
+      writeFileSync(auditPath(fixture.dir), JSON.stringify(audit), 'utf8')
+      const result = applyAuditReview(fixture.dir, {
+        items: [{ id: 's1', action: 'insert', jp: 'はい、やって', zh: '好，来吧', confidence: 'low' }],
+      }, { ids: ['s1'], minConfidence: 'low' })
+      assert.equal(result.total, 1)
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'asr.json'), 'utf8'))
+      assert.deepEqual(saved.fragments.map((fragment) => fragment.text), [
+        'よろしくお願いします',
+        'はい、やって',
+        'そんなすぐ自分のフリートークとかなくゲスト呼んでいいの?',
+        'ないから',
+      ])
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('keeps earlier applied audit items when a later item is accepted', () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(3) })
+    try {
+      const audit = auditFixture()
+      audit.suspects[0].start = 0
+      audit.suspects[0].end = 1
+      audit.suspects.push({ ...audit.suspects[0], id: 's2', start: 1, end: 2, current: '発話2' })
+      writeFileSync(auditPath(fixture.dir), JSON.stringify(audit), 'utf8')
+      applyAuditReview(fixture.dir, {
+        items: [{ id: 's1', action: 'replace', jp: '一改', zh: '一', confidence: 'high' }],
+      }, { ids: ['s1'], minConfidence: 'low' })
+      applyAuditReview(fixture.dir, {
+        items: [{ id: 's2', action: 'replace', jp: '二改', zh: '二', confidence: 'high' }],
+      }, { ids: ['s2'], minConfidence: 'low' })
+      const saved = JSON.parse(readFileSync(join(fixture.dir, 'asr.json'), 'utf8'))
+      assert.deepEqual(saved.auditApplied.map((item) => item.id).sort(), ['s1', 's2'])
+      assert.deepEqual(saved.fragments.map((fragment) => fragment.text), ['一改', '二改', '発話3'])
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
   it('persists accept and ignore decisions for the panel', () => {
     const fixture = projectFixture({
       fragments: fragmentsFor(2),

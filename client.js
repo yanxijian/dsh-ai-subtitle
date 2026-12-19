@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-19d'
+    const BUILD = 'ui-2026-12-19e'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -2858,19 +2858,28 @@ window.__ModuleLoader__.load({
                         h('div', { style: { fontSize: 11, color: tokens.muted, lineHeight: 1.6 } },
                           detail.cueCount > 0
                             ? '项目已有字幕，识别复核建议不能再写入 asr.json；这里仅供查看。识别复核应在翻译前完成。'
-                            : '核对每项的日文、中文后再决定；可直接修改输入框内容。采用会修改原始转写，之后需要重新翻译。',
+                            : '采用前请核对当前字幕、前文/后文和输入框内容。低/中置信只是候选，不要一次全部采用；若建议包含相邻字幕，请先删掉重复部分再采用。采用会修改原始转写，之后需要重新翻译。',
                         ),
                         auditItems.length === 0
                           ? h('div', { style: { fontSize: 12, color: tokens.muted, marginTop: 6 } }, '没有待确认的识别复核项（重新识别复核会覆盖当前结果）。')
                           : null,
                         auditItems.map((item) => {
-                          const suspect = auditSuspects.find((entry) => entry.id === item.id)
-                          const draft = auditDrafts[item.id] || { jp: '', zh: '' }
-                          return h(
+                            const suspect = auditSuspects.find((entry) => entry.id === item.id)
+                            const draft = auditDrafts[item.id] || { jp: '', zh: '' }
+                            const beforeText = suspect && suspect.context && Array.isArray(suspect.context.before)
+                              ? suspect.context.before.map((entry) => entry.text).filter(Boolean).join(' ｜ ')
+                              : ''
+                            const afterText = suspect && suspect.context && Array.isArray(suspect.context.after)
+                              ? suspect.context.after.map((entry) => entry.text).filter(Boolean).join(' ｜ ')
+                              : ''
+                            return h(
                             'div',
                             { key: item.id, style: { padding: '8px 0', borderTop: '1px solid ' + tokens.border } },
                             h('div', { style: code }, item.id + ' · ' + (suspect ? Number(suspect.start).toFixed(2) + '–' + Number(suspect.end).toFixed(2) + 's' : '') + ' · ' + item.action + ' · ' + item.confidence),
                             h('div', { style: { fontSize: 11, color: tokens.muted } }, '当前：' + ((suspect && suspect.current) || '（无字幕）')),
+                            beforeText || afterText
+                              ? h('div', { style: { fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '前文：' + (beforeText || '—') + ' ｜ 后文：' + (afterText || '—'))
+                              : null,
                             item.reason ? h('div', { style: { fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '依据：' + item.reason) : null,
                             suspect && suspect.candidates && suspect.candidates.length > 0
                               ? h('div', { style: { ...code, color: tokens.muted, lineHeight: 1.6 } }, '复听候选：' + suspect.candidates.slice(0, 4).join(' ｜ '))
