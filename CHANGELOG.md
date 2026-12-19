@@ -84,6 +84,8 @@ the reasoning is the part that does not survive in the code.
 - Terminal punctuation now strips model-added question marks from statements
   and fillers, normalizes Japanese half-width `?`/`!`, removes trailing full
   stops, and keeps question marks only for actual questions.
+- Chinese tag questions such as “对吧？” and “是吧？” keep their question mark
+  even when the Japanese line no longer ends in a question particle.
 
 ## [0.4.3] - 2026-12-06
 

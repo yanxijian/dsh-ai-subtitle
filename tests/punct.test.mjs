@@ -20,6 +20,10 @@ describe('subtitle punctuation normalization', () => {
     assert.equal(normalizeTerminal('哪里不对', 'うんどっちにするみたいな'), '哪里不对？')
     assert.equal(normalizeTerminal('是这样吗', 'そうかな'), '是这样吗？')
     assert.equal(normalizeTerminal('大家就会觉得“这家伙怎么回事”嘛？', 'こいつってなるじゃん'), '大家就会觉得“这家伙怎么回事”嘛')
+    assert.equal(
+      normalizeTerminal('粉丝的名字叫“Mosa（猛者）”对吧？', 'モサで合ってるよね？ファンたちの名前'),
+      '粉丝的名字叫“Mosa（猛者）”对吧？',
+    )
   })
 
   it('keeps full-width exclamation marks and strips a trailing full stop', () => {

@@ -24,6 +24,7 @@ function looksLikeQuestionZh(text) {
   const plain = String(text || '').replace(/[?？]+$/, '')
   if (/[吗]$/.test(plain)) return true
   if (/么$/.test(plain) && !/(那么|这么)$/.test(plain)) return true
+  if (/(对吧|是吧|对不对|好不好|行不行|可不可以)$/.test(plain)) return true
   // Only a leading Wh-word counts here: a statement is not a question just
   // because an interrogative substring appears somewhere inside it. Strip
   // filler prefixes and known non-question phrases before checking.
