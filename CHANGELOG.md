@@ -77,6 +77,13 @@ the reasoning is the part that does not survive in the code.
 - `transcribe` reuses the newest unfinished checkpointed project for the same
   media path, so retrying a failed or cancelled long transcription resumes
   instead of starting over.
+- Batch prompts now restate the exact expected row count and forbid merging
+  even short adjacent fragments; proofreading mode also requires a Chinese
+  column. This was validated against a real 26-minute two-speaker video where
+  a weaker first prompt caused the model to merge subtitle rows.
+- Terminal punctuation now strips model-added question marks from statements
+  and fillers, normalizes Japanese half-width `?`/`!`, removes trailing full
+  stops, and keeps question marks only for actual questions.
 
 ## [0.4.3] - 2026-12-06
 

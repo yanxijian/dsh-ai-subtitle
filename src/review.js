@@ -289,10 +289,11 @@ export function applyBatch(projectDir, options = {}) {
     if (original && Number.isFinite(original.end)) timing.end = original.end
     if (row.skip) return { ...row, ...timing }
     const corrected = applyCorrections(row.jp, glossary.corrections)
+    const jpText = corrected.text.replace(/\?/g, '？').replace(/!/g, '！')
     correctionHits.push(...corrected.hits)
-    const check = checkTerms(corrected.text, row.zh, glossary.terms)
+    const check = checkTerms(jpText, row.zh, glossary.terms)
     termMissing.push(...check.missing)
-    return { ...row, jp: corrected.text, zh: normalizeTerminal(row.zh, corrected.text), ...timing }
+    return { ...row, jp: jpText, zh: normalizeTerminal(row.zh, jpText), ...timing }
   })
 
   if (glossary.strict && termMissing.length > 0) {
