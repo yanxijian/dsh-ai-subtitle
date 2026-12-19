@@ -38,7 +38,7 @@ export const OVERVIEW_SYSTEM_PROMPT = [
   '要求：',
   '- people 必须区分节目主持人和嘉宾；aliases 收录转写中出现的各种写法、昵称、简称。',
   '- terms 只保留后续校对最有用的专名、固定说法、节目环节，最多 20 个；不要把普通词汇塞进来。',
-  '- tricky 只列有上下文依据的听写疑点，没有把握就写 []，不要为了凑数猜测。',
+  '- tricky 只列你在全篇上下文中有较高把握的听写疑点，最多 6 条；把握不足就写 []，不要猜测。tricky 只供人工查看，不会交给自动校对模型。',
   '- summary 是中文，供人阅读和模型理解；不要只罗列关键词，要说明整片的来龙去脉。',
 ].join('\n')
 
@@ -354,12 +354,9 @@ export function overviewPromptLines(overview) {
   }
   if (Array.isArray(overview.topics) && overview.topics.length > 0) lines.push('话题顺序：' + overview.topics.join(' → '))
   if (overview.style) lines.push('语气与笑点：' + overview.style)
-  if (Array.isArray(overview.tricky) && overview.tricky.length > 0) {
-    lines.push('可能的听写疑点（只作线索，必须结合本批上下文确认）：')
-    for (const item of overview.tricky) {
-      lines.push(`- 听成「${item.heard}」→ 可能是「${item.likely}」${item.why ? '：' + item.why : ''}`)
-    }
-  }
+  // Deliberately do not send overview.tricky to translation/proofreading:
+  // guesses can bias the model into "fixing" correct dialogue. It stays in the
+  // saved overview for human reference only.
   return lines
 }
 
@@ -401,7 +398,7 @@ export function overviewMarkdown(overview) {
   }
   if (overview.style) lines.push('## 语气与笑点', '', overview.style, '')
   if (Array.isArray(overview.tricky) && overview.tricky.length > 0) {
-    lines.push('## 可能的听写疑点', '')
+    lines.push('## 可能的听写疑点（仅供人工参考，不参与 AI 校对）', '')
     for (const item of overview.tricky) lines.push(`- 听成「${item.heard}」→ 可能是「${item.likely}」${item.why ? '：' + item.why : ''}`)
     lines.push('')
   }

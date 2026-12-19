@@ -15,7 +15,10 @@ the reasoning is the part that does not survive in the code.
   is enabled without an overview, can be refreshed from the panel/tool, and
   very long transcripts are read in chunks and synthesized without truncation.
   `overview: false` on a proofreading call disables the context for controlled
-  before/after comparisons.
+  before/after comparisons. Unverified `tricky` guesses stay in the saved
+  overview for human reference only and are never sent to the proofreading
+  prompt; proofreading receives only the synopsis, people, works, terms, topics
+  and tone.
 - Synthetic Node and Python regression suites covering coverage validation,
   automatic-translation boundaries, smart split, inline cue edits, runtime
   cancellation, migration, Python preflight and worker failure handling. CI

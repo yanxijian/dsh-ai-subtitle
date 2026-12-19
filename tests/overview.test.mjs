@@ -122,6 +122,7 @@ describe('whole-program overview before proofreading', () => {
       assert.match(translationPrompt, /主持人与嘉宾回顾节目录制/)
       assert.match(translationPrompt, /洲崎綾/)
       assert.match(translationPrompt, /校对前已通读全片/)
+      assert.doesNotMatch(translationPrompt, /アヨペン|可能的听写疑点|疑似听写/, 'tricky guesses must not reach proofreading')
       assert.equal(result.jpChanged, 0)
       const cues = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
       assert.deepEqual(cues.map((cue) => cue.zh), ['一', '二', '三'])

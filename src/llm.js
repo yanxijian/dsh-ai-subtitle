@@ -219,7 +219,7 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
     lines.push('')
   }
   if (overview) {
-    lines.push('全片通读摘要（已由 AI 先通读完整内容；用于判断上下文、人物关系和听写错误。摘要不是台词，不要照抄或往字幕里补充内容）：')
+    lines.push('全片通读摘要（已由 AI 先通读完整内容；只提供内容梗概、人物、作品、专名和语气等整体信息，用于判断上下文与专有名词。摘要不是台词，不要照抄或往字幕里补充内容）：')
     lines.push(...overviewPromptLines(overview))
     lines.push('')
   }
@@ -239,8 +239,8 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
     lines.push('- 日文里的半角 ? 和 ! 请写成全角「？」「！」。')
     lines.push('- 仍然必须逐行给出中文译文：每行格式是 from-to|校正后的日文|中文，不能只有日文列。')
     if (overview) {
-      lines.push('- 校对前已通读全片。请用上面的全片摘要、人物、专名和上下文线索，回头校正本批中明显被听错的同音字、人名、作品名和固定说法；核对同一人物、昵称、专名的写法是否统一。')
-      lines.push('- 全片摘要只用于判断，不是台词；摘要与本批文本不一致时，以本批原文和全片上下文共同判断，绝不要凭摘要补出原音频没有说的内容。')
+      lines.push('- 校对前已通读全片。请用上面的人物、作品、专名和内容梗概，回头校正本批中明显被听错的同音字、人名、作品名和固定说法；核对同一人物、昵称、专名的写法是否统一。')
+      lines.push('- 这里不会提供猜测性的改写清单；任何日文订正都必须由本批原文和全片上下文支持。摘要不是台词，与本批文本不一致时以本批原文和上下文共同判断，绝不要凭摘要补出原音频没有说的内容。')
     }
   }
   lines.push('', '待翻译：', block)
