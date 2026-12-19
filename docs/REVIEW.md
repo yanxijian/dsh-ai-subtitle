@@ -77,6 +77,27 @@ Agent 侧对应 `subtitle_review` 的 `translate`（单批或 `all: true` 后台
 
 超长转写会按约 12000 字符分段阅读，再把分段笔记汇整成最终 JSON，不截断后文。
 
+## 识别质检与复核
+
+转写完成后 Worker 会自动做一次 `asr.json.diagnostics.suspects` 体检，标记三类可疑段：
+
+- 单个字幕持续时间长但字数很少（默认 2 秒以上且低于 1.6 字/秒）；
+- 整个语音片段文字密度偏低（5 秒以上且低于 2.0 字/秒）；
+- 有语音能量但没有被任何字幕覆盖的间隙（0.5 秒以上）。
+
+这些是可复核的候选，不是确定错误。其后的定向复听与 AI 复核用：
+
+```sh
+subtitle_review { project: "…", action: "audit" }          # 复听 + 全片摘要 + AI 复核
+subtitle_review { project: "…", action: "audit", refresh: true }  # 重新复听并重新复核
+subtitle_review { project: "…", action: "audit", apply: true, minConfidence: "high" }
+```
+
+- `recognition-audit.json`：每个可疑段的多窗口复听候选、前后文和当前字幕；
+- `recognition-audit-review.json`：模型逐项给出的 `keep/replace/insert/uncertain`、建议日文/中文和置信度；
+- `apply: true` 只会把达到 `minConfidence`（默认 `high`）的 `replace`/`insert` 写回尚未生成字幕的原始 `asr.json`；已有 `cues.json` 时拒绝改动，避免错位；
+- 中/低置信项目留在复核文件中，不静默改写。当前实现不会自动“猜对”所有近音词（例如大混乱被稳定听成大根），但会把它标出来并送进复核列表，而不是悄悄漏掉。
+
 ## 背景与标签
 
 项目目录下的 `hints.json` 保存翻译方向：

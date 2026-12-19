@@ -8,6 +8,14 @@ the reasoning is the part that does not survive in the code.
 
 ### Added
 
+- Recognition audit after transcription: the worker writes
+  `asr.json.diagnostics.suspects` for low-text-density captions, long
+  low-density pieces and energy-active gaps without captions. The new `audit`
+  action re-listens each suspect in several overlapping windows, stores
+  hypotheses in `recognition-audit.json`, asks the model to review them with
+  the whole-program overview (`recognition-audit-review.json`), and can apply
+  only high-confidence transcript fixes to raw `asr.json` before cues exist.
+  Low-confidence items stay as candidates rather than silently rewriting speech.
 - Whole-program overview before proofreading: the model reads the full
   transcript first and saves `overview.json` / `overview.md` (synopsis, people,
   works, terms, topics, tone and uncertain ASR spots), then every proofreading

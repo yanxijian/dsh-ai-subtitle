@@ -9,6 +9,7 @@ import { rememberMedia } from './src/recent.js'
 import { loadHints } from './src/hints.js'
 import { resolveRoute, summarizeProject, translateBatch, translateRemaining } from './src/llm.js'
 import { loadOverview, overviewMarkdown, overviewPath } from './src/overview.js'
+import { applyAuditReview, loadAudit, loadAuditReview, reviewAudit } from './src/audit.js'
 import { resplitAll } from './src/resplit.js'
 import { cuesFingerprint } from './src/revisions.js'
 import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
@@ -199,10 +200,10 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(defineTool({
     name: 'subtitle_review',
     description:
-      'Batch workflow for bilingual cues. "overview" asks the model to read the whole transcript and save a whole-program context summary; "translate" translates a batch (or every remaining batch as a background job), using glossary.json, saved feedback and the overview, and proofreading automatically creates the overview first when missing; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
+      'Batch workflow for bilingual cues. "overview" asks the model to read the whole transcript and save a whole-program context summary; "audit" detects low-density/uncovered speech, re-listens suspicious spans, asks the model to review candidates with the overview, and can apply only confirmed transcript fixes before cues exist; "translate" translates a batch (or every remaining batch as a background job), using glossary.json, saved feedback and the overview, and proofreading automatically creates the overview first when missing; "status"/"next"/"report" inspect progress; "apply" writes manually produced lines back with coverage and glossary validation; "feedback" records notes that steer the next translation.',
     parameters: {
       project: { type: 'string', required: true, description: 'Absolute path of the project directory (contains asr.json and cues.json).' },
-      action: { type: 'string', required: true, description: 'One of "overview", "status", "next", "apply", "report", "translate", "feedback", "merge", "split", "resplit".' },
+      action: { type: 'string', required: true, description: 'One of "overview", "audit", "status", "next", "apply", "report", "translate", "feedback", "merge", "split", "resplit".' },
       batch: { type: 'string', description: 'Batch id such as "61-120". Required for apply; optional for next to re-open a specific batch.' },
       lines: { type: 'string', description: 'For apply: the returned lines, one per cue, formatted "from-to|jp|zh".' },
       glossary: { type: 'string', description: 'Path to glossary.json; defaults to <project>/glossary.json.' },
@@ -216,6 +217,8 @@ export function apply(ctx, config = {}) {
       proofread: { type: 'boolean', description: 'For translate: also correct Japanese ASR errors before translating.' },
       overview: { type: 'boolean', description: 'For translate: use the whole-program overview context (default true). Set false for a comparison without whole-program reading.' },
       refresh: { type: 'boolean', description: 'For overview: regenerate even when a saved whole-program overview already exists.' },
+      apply: { type: 'boolean', description: 'For audit: apply replace/insert items from the review to raw asr.json (before cues exist).' },
+      minConfidence: { type: 'string', description: 'For audit apply: minimum confidence to apply (high, medium or low; default high).' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
@@ -234,6 +237,51 @@ export function apply(ctx, config = {}) {
           refresh: Boolean(args.refresh),
         })
         return `overview written: ${result.path}\nmodel: ${result.route.provider}/${result.route.model}\n\n` + overviewMarkdown(result.overview)
+      }
+
+      if (args.action === 'audit') {
+        if (!existsSync(join(project, 'asr.json'))) throw new Error('项目里没有识别结果（asr.json）')
+        let audit = args.refresh ? null : loadAudit(project)
+        if (!audit) {
+          await baseRuntime.auditCandidates(project, {
+            model: args.model,
+            maxSuspects: 24,
+          })
+          audit = loadAudit(project)
+        }
+        if (!audit) throw new Error('识别复核没有生成 recognition-audit.json')
+        let review = args.refresh ? null : loadAuditReview(project)
+        let reviewResult = null
+        if (!review) {
+          reviewResult = await reviewAudit(modelContext(), project, {
+            provider: args.provider,
+            model: args.model,
+          })
+          review = reviewResult.review
+        }
+        const lines = [
+          `audit: ${audit.suspects.length} suspect span(s) · ${audit.stats ? audit.stats.with_candidates : 0} with candidates`,
+          `review: ${review ? review.items.length : 0} item(s)` + (review && review.route ? ` · ${review.route.provider}/${review.route.model}` : ''),
+        ]
+        if (review) {
+          const counts = {}
+          for (const item of review.items) counts[item.action] = (counts[item.action] || 0) + 1
+          lines.push('actions: ' + Object.entries(counts).map(([key, value]) => `${key}=${value}`).join(', '))
+          for (const item of review.items) {
+            if (item.action === 'keep') continue
+            lines.push(`- ${item.id} ${item.action} [${item.confidence}] ${item.jp || '(no text)'}${item.zh ? ' => ' + item.zh : ''}`)
+            if (item.reason) lines.push(`  ${item.reason}`)
+          }
+        }
+        if (args.apply) {
+          const result = applyAuditReview(project, review, {
+            minConfidence: args.minConfidence || 'high',
+          })
+          lines.push(`applied: ${result.total} transcript fix(es)` + (result.applied.length ? ': ' + result.applied.map((item) => item.id).join(', ') : ''))
+        } else {
+          lines.push('not applied (pass apply:true to modify raw asr.json)')
+        }
+        return lines.join('\n')
       }
 
       if (args.action === 'status') return formatStatus(reviewStatus(project, options))

@@ -172,6 +172,142 @@ def split_long(audio, start_s, end_s, rate=16000, limit=12.0):
     return pieces
 
 
+AUDIT_LOW_RATE = 1.6
+AUDIT_PIECE_LOW_RATE = 2.0
+AUDIT_LOW_MIN_DURATION = 2.0
+AUDIT_GAP_MIN_SECONDS = 0.5
+
+
+def caption_chars(text):
+    """Count visible characters only; spaces and line breaks are not speech."""
+    return len(re.sub(r"\s+", "", text or ""))
+
+
+def detect_suspects(audio, rate, fragments, pieces=None):
+    """Flag captions or audio spans that may contain missed or misheard speech.
+
+    The checks are deliberately conservative: a long caption with very few
+    characters, a long multi-caption piece with low text density, and speech
+    energy not covered by any caption. These are review candidates, not facts.
+    """
+    ordered = sorted(fragments, key=lambda item: (item["start"], item["end"]))
+    if pieces is None:
+        pieces = plan_pieces(audio, rate)
+    suspects = []
+
+    for index, fragment in enumerate(ordered, 1):
+        duration = max(0.0, float(fragment["end"]) - float(fragment["start"]))
+        chars = caption_chars(fragment.get("text", ""))
+        chars_per_second = chars / duration if duration > 0 else 0.0
+        if duration >= AUDIT_LOW_MIN_DURATION and chars > 0 and chars_per_second < AUDIT_LOW_RATE:
+            suspects.append({
+                "kind": "low_text_density",
+                "scope": "fragment",
+                "from": index,
+                "to": index,
+                "start": round(float(fragment["start"]), 3),
+                "end": round(float(fragment["end"]), 3),
+                "duration": round(duration, 3),
+                "chars": chars,
+                "rate": round(chars_per_second, 2),
+                "current": fragment.get("text", ""),
+                "reason": "语音区间较长但字幕字数很少，可能漏句或误听",
+            })
+
+    for index, (begin, end) in enumerate(pieces, 1):
+        duration = max(0.0, end - begin)
+        if duration < 5.0:
+            continue
+        members = [
+            (position, fragment)
+            for position, fragment in enumerate(ordered, 1)
+            if begin - 0.05 <= (float(fragment["start"]) + float(fragment["end"])) / 2 < end + 0.05
+        ]
+        if not members:
+            continue
+        chars = sum(caption_chars(fragment.get("text", "")) for _, fragment in members)
+        chars_per_second = chars / duration
+        if chars_per_second >= AUDIT_PIECE_LOW_RATE:
+            continue
+        if any(
+            item["scope"] == "fragment"
+            and item["start"] >= begin - 0.05
+            and item["end"] <= end + 0.05
+            for item in suspects
+        ):
+            continue
+        suspects.append({
+            "kind": "low_text_density",
+            "scope": "piece",
+            "from": members[0][0],
+            "to": members[-1][0],
+            "start": round(begin, 3),
+            "end": round(end, 3),
+            "duration": round(duration, 3),
+            "chars": chars,
+            "rate": round(chars_per_second, 2),
+            "current": "".join(fragment.get("text", "") for _, fragment in members),
+            "reason": "整个语音片段的字幕密度偏低，可能漏掉了一段话",
+        })
+
+    frame = int(rate * 0.02)
+    count = len(audio) // frame
+    if count > 0:
+        frames = audio[: count * frame].reshape(count, frame)
+        rms = np.sqrt((frames ** 2).mean(axis=1) + 1e-12)
+        active = rms > energy_threshold(rms)
+        covered = np.zeros(count, dtype=bool)
+        for fragment in ordered:
+            start_frame = max(0, int(float(fragment["start"]) / 0.02) - 1)
+            end_frame = min(count, int(np.ceil(float(fragment["end"]) / 0.02)) + 1)
+            covered[start_frame:end_frame] = True
+        uncovered = active & ~covered
+        minimum = int(round(AUDIT_GAP_MIN_SECONDS / 0.02))
+        run_start = None
+        for position, value in enumerate(uncovered):
+            if value and run_start is None:
+                run_start = position
+            elif not value and run_start is not None:
+                if position - run_start >= minimum:
+                    start = max(0.0, run_start * 0.02 - 0.15)
+                    end = min(len(audio) / rate, position * 0.02 + 0.15)
+                    suspects.append({
+                        "kind": "uncovered_speech",
+                        "scope": "gap",
+                        "from": None,
+                        "to": None,
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "duration": round(position * 0.02 - run_start * 0.02, 3),
+                        "chars": 0,
+                        "rate": 0.0,
+                        "current": "",
+                        "reason": "这里有语音能量但没有字幕覆盖，可能漏了一句",
+                    })
+                run_start = None
+        if run_start is not None and count - run_start >= minimum:
+            start = max(0.0, run_start * 0.02 - 0.15)
+            end = min(len(audio) / rate, count * 0.02 + 0.15)
+            suspects.append({
+                "kind": "uncovered_speech",
+                "scope": "gap",
+                "from": None,
+                "to": None,
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "duration": round((count - run_start) * 0.02, 3),
+                "chars": 0,
+                "rate": 0.0,
+                "current": "",
+                "reason": "这里有语音能量但没有字幕覆盖，可能漏了一句",
+            })
+
+    suspects.sort(key=lambda item: (item["start"], item["end"], item["kind"]))
+    for index, item in enumerate(suspects, 1):
+        item["id"] = "s%d" % index
+    return suspects
+
+
 def build_pipeline(model_id, device, dtype):
     import torch
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
@@ -747,6 +883,9 @@ def main():
     if rate != 16000:
         raise SystemExit("expected 16 kHz wav, got %d" % rate)
     fragments, device, granularity = transcribe_torch(args, audio, rate)
+    suspects = detect_suspects(audio, rate, fragments)
+    if suspects:
+        emit(type="info", msg="recognition audit: %d suspicious span(s)" % len(suspects))
 
     payload = {
         "audio": args.audio,
@@ -755,6 +894,7 @@ def main():
         "language": args.language,
         "granularity": granularity,
         "fragments": fragments,
+        "diagnostics": {"version": 1, "suspects": suspects},
     }
     atomic_write_json(args.out, payload)
     try:

@@ -550,4 +550,33 @@ export class Runtime {
       ].join('\n')
     }, { projectDir })
   }
+
+  /**
+   * Re-listen the suspicious spans from an existing transcription. The helper
+   * only writes candidate hypotheses; it never edits asr.json or cues.json.
+   */
+  async auditCandidates(projectDir, options = {}) {
+    const audio = join(projectDir, 'audio.wav')
+    const asrPath = join(projectDir, 'asr.json')
+    if (!existsSync(audio)) throw new Error(`找不到项目里的 audio.wav：${audio}`)
+    if (!existsSync(asrPath)) throw new Error(`找不到项目里的 asr.json：${asrPath}`)
+    const script = join(packageDir(), 'python', 'audit.py')
+    const out = join(projectDir, 'recognition-audit.json')
+    const result = await run(
+      this.L.venvPython,
+      [
+        script, 'audit',
+        '--audio', audio,
+        '--asr', asrPath,
+        '--out', out,
+        '--model', options.model || DEFAULT_MODEL,
+        '--language', options.language || 'ja',
+        '--device', options.device || 'cuda',
+        '--max-suspects', String(Math.max(1, Math.min(60, Number(options.maxSuspects) || 24))),
+      ],
+      { env: hfEnv(this.L), signal: options.signal, onLine: options.onLine },
+    )
+    if (result.code !== 0) throw new Error(`audio audit failed: ${(result.stderr || '').slice(-800)}`)
+    return { path: out, stdout: result.stdout || '' }
+  }
 }
