@@ -6,6 +6,8 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Recognition audit after transcription: the worker writes
@@ -41,6 +43,9 @@ the reasoning is the part that does not survive in the code.
   (after audit corrections or a new transcription), and falls back to running
   without the overview when the summary call fails instead of aborting the job.
 - Chinese lines ending in 呢 keep their question mark again.
+- Merging two short cues no longer joins them with a full stop: the clauses are
+  joined with a comma, because a subtitle line is read in one breath and the
+  sentence ASR split should not be cut in half by a period.
 - Audit application no longer treats a few hundredths of a second of VAD
   padding overlap as the whole adjacent caption: a replacement must cover at
   least half of the shorter span. This prevents accepting a gap/replacement
@@ -383,7 +388,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.5.0
 [0.4.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.2
 [0.4.1]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.1

@@ -349,7 +349,9 @@ function joinClauses(left, right) {
   if (!a) return b
   if (!b) return a
   if (/[，。？！…、；：?!.,;:]$/.test(a) || /^[，。？！…、；：?!.,;:]/.test(b)) return a + b
-  return a.length >= 3 || b.length >= 3 ? a + '。' + b : a + b
+  // A merged line is read in one breath. A full stop here would cut a sentence
+  // that ASR only split between fragments; a comma keeps the clause flowing.
+  return a.length >= 3 || b.length >= 3 ? a + '，' + b : a + b
 }
 
 /** Split one text into chunks no longer than max, preferring punctuation and spaces. */
