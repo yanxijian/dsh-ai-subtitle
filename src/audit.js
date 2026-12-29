@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeJsonAtomic } from './atomic.js'
 import { completeText, ensureOverview, resolveRoute } from './llm.js'
-import { loadOverview, overviewPromptLines } from './overview.js'
+import { loadFreshOverview, overviewPromptLines } from './overview.js'
 
 export const AUDIT_REVIEW_VERSION = 1
 const ACTIONS = new Set(['keep', 'replace', 'insert', 'uncertain'])
@@ -156,7 +156,7 @@ export async function reviewAudit(ctx, projectDir, options = {}) {
   if (audit.suspects.length === 0) {
     return { review: { version: AUDIT_REVIEW_VERSION, generatedAt: new Date().toISOString(), items: [] }, route: null, path: null }
   }
-  let overview = options.overview === false ? null : loadOverview(projectDir)
+  let overview = options.overview === false ? null : loadFreshOverview(projectDir)
   if (!overview && options.overview !== false) {
     const ensured = await ensureOverview(ctx, projectDir, { ...options })
     overview = ensured.overview

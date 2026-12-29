@@ -33,6 +33,14 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- The package whitelist now includes python/audit.py, so recognition audit works
+  from an installed build. The audit tool action passes the ASR model rather than
+  the LLM route to the re-listen pass, and the merge tool action applies the
+  same quiet-span trim as the panel.
+- Proofreading now regenerates a whole-program overview whose transcript has changed
+  (after audit corrections or a new transcription), and falls back to running
+  without the overview when the summary call fails instead of aborting the job.
+- Chinese lines ending in 呢 keep their question mark again.
 - Audit application no longer treats a few hundredths of a second of VAD
   padding overlap as the whole adjacent caption: a replacement must cover at
   least half of the shorter span. This prevents accepting a gap/replacement

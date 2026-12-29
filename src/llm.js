@@ -11,6 +11,7 @@ import {
   buildChunkNotesPrompt,
   buildOverviewPrompt,
   buildOverviewSynthesisPrompt,
+  loadFreshOverview,
   loadOverview,
   overviewPath,
   overviewPromptLines,
@@ -206,7 +207,7 @@ export async function completeText(ctx, route, request = {}) {
 }
 
 /** The prompt for one batch: whole-program overview, glossary, feedback, and the lines to translate. */
-export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, hints, mode = 'translate', overview = loadOverview(projectDir)) {
+export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, hints, mode = 'translate', overview = loadFreshOverview(projectDir)) {
   const context = hints || loadHints(projectDir)
   const block = renderBatch(batch, fragments, cues, glossary)
   const jpText = fragments.slice(batch.from - 1, batch.to).map((item) => item.text).join('')
@@ -340,14 +341,44 @@ export async function summarizeProject(ctx, projectDir, options = {}) {
   return { overview, route, path: overviewPath(projectDir), generated: true }
 }
 
-/** Reuse a saved overview unless the caller explicitly asks to read the program again. */
+/**
+ * Reuse a saved overview unless the caller explicitly asks to read the program
+ * again, or the transcript it was built from has changed since. A stale
+ * overview (after audit corrections or a re-transcription) must not keep
+ * feeding old names and facts into the prompts.
+ */
 export async function ensureOverview(ctx, projectDir, options = {}) {
   const existing = options.refresh === true ? null : loadOverview(projectDir)
   if (existing) {
-    return { overview: existing, route: existing.route || null, path: overviewPath(projectDir), generated: false }
+    let fresh = false
+    try {
+      fresh = Boolean(existing.source && existing.source.hash === overviewTranscript(projectDir).hash)
+    } catch {
+      fresh = false
+    }
+    if (fresh) {
+      return { overview: existing, route: existing.route || null, path: overviewPath(projectDir), generated: false }
+    }
   }
   const result = await summarizeProject(ctx, projectDir, options)
   return { ...result, generated: true }
+}
+
+/**
+ * Generate the overview when proofreading starts, but never let a failed or
+ * unparseable summary block the translation itself: fall back to proofreading
+ * without the overview and report it as a warning.
+ */
+async function prepareOverview(ctx, projectDir, route, options) {
+  try {
+    await ensureOverview(ctx, projectDir, { ...options, route })
+    return true
+  } catch (error) {
+    if (options.signal && options.signal.aborted) throw error
+    const message = String(error && error.message ? error.message : error)
+    if (options.onWarning) options.onWarning('通读全片失败，改为不带摘要继续校对：' + message)
+    return false
+  }
 }
 
 /**
@@ -376,7 +407,7 @@ export async function prepareBatchLines(ctx, projectDir, options = {}) {
   )
   const feedback = feedbackForBatch(projectDir, batch.id)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
-  const overview = options.overview === false ? null : loadOverview(projectDir)
+  const overview = options.overview === false ? null : loadFreshOverview(projectDir)
   const prompt = buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, undefined, options.mode, overview)
   const check = (candidate) => applyBatch(projectDir, {
     batch: batch.id,
@@ -436,11 +467,16 @@ export async function translateBatch(ctx, projectDir, options = {}) {
   // it is missing. A saved overview is reused; explicit refresh lives on the
   // overview action/route.
   let route = options.route
+  let useOverview = options.overview
   if (options.mode === 'proofread' && options.overview !== false) {
     route = route || (await resolveRoute(ctx, { ...options, projectDir }))
-    await ensureOverview(ctx, projectDir, { ...options, route })
+    if (!(await prepareOverview(ctx, projectDir, route, options))) useOverview = false
   }
-  const prepared = await prepareBatchLines(ctx, projectDir, { ...options, ...(route ? { route } : {}) })
+  const prepared = await prepareBatchLines(ctx, projectDir, {
+    ...options,
+    ...(route ? { route } : {}),
+    ...(useOverview === false ? { overview: false } : {}),
+  })
   if (prepared.done) return prepared
   const applied = applyBatch(projectDir, {
     batch: prepared.batch.id,
@@ -462,8 +498,10 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
   // Read the whole transcript once before any batch proofreading starts. This
   // happens before the worker pool so concurrent batches all share the same
   // overview and only one summarization call is made.
+  let useOverview = options.overview
   if (options.mode === 'proofread' && options.overview !== false) {
-    await ensureOverview(ctx, projectDir, { ...options, route, onProgress: options.onOverview })
+    const ready = await prepareOverview(ctx, projectDir, route, { ...options, onProgress: options.onOverview })
+    if (!ready) useOverview = false
   }
 
   const concurrency = Math.max(1, Math.min(Number(options.concurrency) || 1, 8))
@@ -499,7 +537,12 @@ export async function translateRemaining(ctx, projectDir, options = {}) {
       if (slot >= pending.length) return
       nextSlot += 1
       try {
-        const prepared = await prepareBatchLines(ctx, projectDir, { ...options, route, batch: pending[slot] })
+        const prepared = await prepareBatchLines(ctx, projectDir, {
+          ...options,
+          route,
+          batch: pending[slot],
+          ...(useOverview === false ? { overview: false } : {}),
+        })
         if (prepared.done) return
         results[slot] = prepared
         flush()

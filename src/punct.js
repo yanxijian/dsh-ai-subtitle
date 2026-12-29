@@ -22,7 +22,10 @@ export function isQuestionJp(text) {
 /** A Chinese question often needs a question mark even when the Japanese is a bare Wh-word. */
 function looksLikeQuestionZh(text) {
   const plain = String(text || '').replace(/[?？]+$/, '')
-  if (/[吗]$/.test(plain)) return true
+  // Sentence-final ne (the Chinese particle U+5462) asks a question as often
+  // as ma does; treat both as question endings even when the Japanese side
+  // has no question mark or ka.
+  if (/[吗呢]$/.test(plain)) return true
   if (/么$/.test(plain) && !/(那么|这么)$/.test(plain)) return true
   if (/(对吧|是吧|对不对|好不好|行不行|可不可以)$/.test(plain)) return true
   // Only a leading Wh-word counts here: a statement is not a question just

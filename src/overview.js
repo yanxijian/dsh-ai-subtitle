@@ -422,3 +422,9 @@ export function overviewState(projectDir) {
   }
   return { overview, exists: true, fresh }
 }
+
+/** The saved overview only when it still matches the current transcript text. */
+export function loadFreshOverview(projectDir) {
+  const state = overviewState(projectDir)
+  return state.fresh ? state.overview : null
+}

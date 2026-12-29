@@ -944,8 +944,9 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
                 overview: payload.overview === false ? false : undefined,
                 ...routeOptions,
                 signal: current.signal,
-                onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
-                onProgress: (count, batch) => {
+      onOverview: (pct, message) => current.report(Math.min(baseline, pct * 0.1), 'overview', message),
+      onWarning: (message) => current.note(message),
+      onProgress: (count, batch) => {
                   progress.done = count
                   const pct = total ? baseline + (100 - baseline) * (count / total) : 50
                   current.report(pct, 'translate', `${count}/${total} 批 · 第 ${batch} 句`)

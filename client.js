@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-19e'
+    const BUILD = 'ui-2026-12-29a'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -517,6 +517,7 @@ window.__ModuleLoader__.load({
       const [setTitleDraft, setSetTitleDraft] = useState('')
       const [proofread, setProofread] = useState(true)
       const [overview, setOverview] = useState(null)
+      const [overviewFresh, setOverviewFresh] = useState(false)
       const [overviewBusy, setOverviewBusy] = useState(false)
       const [audit, setAudit] = useState(null)
       const [auditBusy, setAuditBusy] = useState(false)
@@ -1884,12 +1885,14 @@ window.__ModuleLoader__.load({
           setReview(null)
           setReviewBatch(null)
           setOverview(null)
+          setOverviewFresh(false)
           setAudit(null)
           setAuditDrafts({})
           return
         }
         setReview(status)
         setOverview(status.overview && status.overview.exists ? status.overview.overview : null)
+        setOverviewFresh(Boolean(status.overview && status.overview.fresh))
         const wanted = batchId || status.next
         if (!wanted) {
           setReviewBatch(null)
@@ -1966,6 +1969,7 @@ window.__ModuleLoader__.load({
           setReview(null)
           setReviewBatch(null)
           setOverview(null)
+          setOverviewFresh(false)
           setReviewInput('')
           setFeedbackDraft({})
           setBatchNote('')
@@ -2826,7 +2830,7 @@ window.__ModuleLoader__.load({
                   ? h(
                       'details',
                       { key: 'overview', style: { marginTop: 10, padding: 10, border: '1px solid ' + tokens.border, borderRadius: 8 } },
-                      h('summary', { style: { cursor: 'pointer', fontSize: 11, color: tokens.accent, outline: 'none' } }, 'AI 全片摘要 · ' + (overview.title || '已通读全片')),
+                      h('summary', { style: { cursor: 'pointer', fontSize: 11, color: tokens.accent, outline: 'none' } }, 'AI 全片摘要 · ' + (overview.title || '已通读全片') + (overviewFresh ? '' : ' · 已过期（转写已变化，建议重新通读全片）')),
                       h(
                         'div',
                         { style: { marginTop: 8, fontSize: 12, lineHeight: 1.8, userSelect: 'text' } },

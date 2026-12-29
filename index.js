@@ -12,7 +12,7 @@ import { loadOverview, overviewMarkdown, overviewPath } from './src/overview.js'
 import { applyAuditReview, loadAudit, loadAuditReview, markAuditDecision, reviewAudit } from './src/audit.js'
 import { resplitAll } from './src/resplit.js'
 import { cuesFingerprint } from './src/revisions.js'
-import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, validateCues, writeSrt } from './src/cues.js'
+import { buildRows, cueStats, loadCues, mergeShortCues, splitLongCues, trimQuietCues, validateCues, writeSrt } from './src/cues.js'
 import {
   applyBatch,
   formatApply,
@@ -244,7 +244,8 @@ export function apply(ctx, config = {}) {
         let audit = args.refresh ? null : loadAudit(project)
         if (!audit) {
           await baseRuntime.auditCandidates(project, {
-            model: args.model,
+            // args.model is the LLM route; the re-listen must use the ASR model.
+            model: baseRuntime.modelName,
             maxSuspects: 24,
           })
           audit = loadAudit(project)
@@ -307,6 +308,8 @@ export function apply(ctx, config = {}) {
         const asr = JSON.parse(readFileSync(asrPath, 'utf8'))
         const cues = JSON.parse(readFileSync(cuesPath, 'utf8'))
         const result = mergeShortCues(cues, asr.fragments)
+        const trimmed = trimQuietCues(result.cues, asr.fragments)
+        result.cues = trimmed.cues
         const check = validateCues(result.cues, asr.fragments.length, { requireFull: false })
         if (!check.ok) throw new Error('合并后字幕不连续：' + check.errors.slice(0, 3).join('；'))
         writeJsonAtomic(cuesPath, result.cues, { indent: 1, backups: 3 })
