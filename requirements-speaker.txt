@@ -1,0 +1,5 @@
+# Optional dependencies for the experimental speaker sidecar.
+# Install into a separate environment, not the default subtitle plugin runtime.
+# The package pulls torch/torchaudio; for CUDA, install a matching torch build
+# first, then install this file.
+anime_speaker_embedding>=0.2.1

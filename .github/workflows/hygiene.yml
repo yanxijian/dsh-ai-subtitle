@@ -81,6 +81,6 @@ jobs:
       - name: Python module syntax
         run: python3 -m py_compile python/worker.py python/audit.py python/hallucination.py python/overlap.py python/speaker.py
       - name: Python regression tests
-        run: python3 -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection -q
+        run: python3 -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection tests.test_speaker_sidecar -q
       - name: Node regression tests
         run: node --test tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs

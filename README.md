@@ -132,6 +132,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - `split_fragments.py`：把碎片切成若干块，便于分批校对；
 - `patch_cues.js`：按 `patch.json` 做确定性删改，使项目文本与代码分离；
 - `check-client.mjs`：检查 `client.js` 语法并核对顶层声明快照，防止误删声明导致面板无法渲染。
+- `python/speaker_sidecar.py`（实验）：可选生成匿名声纹簇 `speakers.json`；需要单独安装动漫领域声纹依赖，说明见 [docs/SPEAKER_SIDECAR.md](docs/SPEAKER_SIDECAR.md)。
 
 ## 已知限制
 
@@ -143,6 +144,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - **梗概与专名仍需复核**：全片通读是辅助信息，人物和术语可能遗漏或写错，且生成质量会随模型波动；重要人名、主题词和固定说法最好写进项目术语表、误写修正或意见，再在质量报告与逐条编辑里确认。
 - **识别复核是证据，不是答案**：定向复听也可能受音乐、实况喊声、角色音和窗口影响；中置信的整句插入/替换尤其可能带入相邻台词或误听。默认只自动应用高置信修正，`medium` 项建议逐条审阅；扩容到 36/48 段能提高全片覆盖，但会增加耗时和待判断项目。自动拆条优先在句读/词边界切分，极端长条仍可能落在次优位置，时间仍按字数比例分配，关键处建议人工核对时间轴。当日文词级单元少于中文时，会改为合并中文分段来对齐，可能保留较长的单条显示时间，以避免空日文条或拆坏日文词。
 - **说话人变化只是候选**：检测基于 MFCC、基频与能量变化，可能漏报也可能误报；不会自动改文本，只在质量报告与智能拆分提示里给出高置信候选（评分 ≥ 0.85）。`subtitle_transcribe` 可用 `speakerCheck:false`（Python worker 为 `--no-speaker-check`）跳过该分析；分析失败只记录提示，不会让转写任务失败。
+- **声纹簇仍是实验能力**：`python/speaker_sidecar.py` 生成的匿名簇在角色音、背景音乐/音效、重叠语音和短句上并不稳定，不能自动命名角色或声优；它目前是独立只读侧车，尚未接入面板、质量报告或智能拆分。可选依赖和输出格式见 [docs/SPEAKER_SIDECAR.md](docs/SPEAKER_SIDECAR.md)。
 - **界面语言**：面板目前只有简体中文；插件入口的标题与说明提供中英两版。
 - 首次安装约 3 GB（CUDA 版 PyTorch 与模型），需要稳定网络。
 
@@ -155,7 +157,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 质量与校对的通用原则、改进优先级和交付检查清单见 [docs/QA_GUIDELINES.md](docs/QA_GUIDELINES.md)。
 
 清理与检测模块的回归测试不依赖模型或真实项目音频：Python 侧用运行时 venv 的 Python 运行
-`python -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection`，
+`python -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection tests.test_speaker_sidecar`，
 Node 侧运行 `node --test tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs`。说话人、审计和拆条测试使用合成信号或虚构文本，不依赖真实项目。
 
 ## 许可

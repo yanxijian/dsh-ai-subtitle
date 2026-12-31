@@ -23,6 +23,12 @@ the reasoning is the part that does not survive in the code.
   proper-name quick reference with an explicit no-insertion rule.
 - Tests for overlap merging, hallucination rules, speaker-change screening,
   audit selection/application, cue splitting, overview and prompt assembly.
+- Experimental optional speaker sidecar (`speaker_sidecar.py`) that extracts
+  window embeddings, clusters anonymous voices, smooths the sequence, and
+  writes a read-only `speakers.json` with turns, fragment vote shares and
+  mixed/low-confidence hints. The anime-domain backend requires the optional
+  `requirements-speaker.txt`; WavLM can use the existing transformers stack.
+  It does not assign character names or alter subtitles.
 
 ### Changed
 
