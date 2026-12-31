@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01f'
+    const BUILD = 'ui-2027-01-01g'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -232,7 +232,7 @@ window.__ModuleLoader__.load({
     const sectionTitle = { fontSize: 12, fontWeight: 600, color: tokens.muted, marginBottom: 6 }
     const code = { fontSize: 11, color: tokens.muted, wordBreak: 'break-all', fontFamily: 'ui-monospace, monospace', userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text' }
 
-    function Modal({ title, subtitle, children, actions, onClose, width, height, inlineActions }) {
+    function Modal({ title, subtitle, children, actions, onClose, width, height, inlineActions, scrollPaddingRight = 0 }) {
       return h(
         'div',
         {
@@ -309,7 +309,7 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
-          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } }, children),
+          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', paddingRight: scrollPaddingRight } }, children),
           h(
             'div',
             {
@@ -2692,6 +2692,7 @@ window.__ModuleLoader__.load({
               subtitle: detail.stats ? detail.stats.cues + ' 条 · 平均 ' + detail.stats.avgDuration + 's' : '',
               width: 'min(880px, 94vw)',
               height: '84vh',
+              scrollPaddingRight: 12,
               onClose: closeProject,
               actions: [
                 h(B, { key: 'close', style: quietButton, onClick: closeProject }, '关闭'),

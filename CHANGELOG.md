@@ -56,6 +56,8 @@ the reasoning is the part that does not survive in the code.
   actions moved from the footer into the top-right of the page header, so they
   stay reachable while the project list fills the page. The first-run hint now
   sits inside the runtime status card instead of a separate footer.
+- The project-detail modal now leaves breathing room between its scrollable
+  body and the vertical scrollbar.
 - Speaker-change analysis is advisory: a failure now logs a warning instead of
   failing the whole transcription, and can be disabled independently.
 - Recomputing audit suspects for a transcript with cleanup spans keeps those
