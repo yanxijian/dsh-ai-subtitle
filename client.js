@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01e'
+    const BUILD = 'ui-2027-01-01f'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -2445,6 +2445,7 @@ window.__ModuleLoader__.load({
           status && status.backend
             ? h('div', { style: { ...code, marginTop: 6 } }, '后端：' + status.backend + ' · 模型：' + status.model)
             : null,
+          h('div', { style: { marginTop: 8, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
         ),
 
         h(
@@ -2684,8 +2685,6 @@ window.__ModuleLoader__.load({
                 ),
               ),
         ),
-
-        h('div', { key: 'footer', style: { marginTop: 14, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
 
         detail
           ? h(Modal, {

@@ -54,7 +54,8 @@ the reasoning is the part that does not survive in the code.
 - The subtitle-workbench main panel now owns a vertical scroll area instead of
   being clipped by the fixed-height host column. The "术语库" and "使用说明"
   actions moved from the footer into the top-right of the page header, so they
-  stay reachable while the project list fills the page.
+  stay reachable while the project list fills the page. The first-run hint now
+  sits inside the runtime status card instead of a separate footer.
 - Speaker-change analysis is advisory: a failure now logs a warning instead of
   failing the whole transcription, and can be disabled independently.
 - Recomputing audit suspects for a transcript with cleanup spans keeps those
