@@ -17,6 +17,7 @@ import { resolveRoute, saveRoute, summarizeProject, translateBatch, translateRem
 import { loadOverview, overviewState } from './overview.js'
 import { resplitAll } from './resplit.js'
 import { scanQuality } from './quality.js'
+import { applySpeakerNames } from './speakers.js'
 import { feedbackForBatch, loadFeedback, saveFeedback } from './feedback.js'
 import { loadHints, saveHints } from './hints.js'
 import { applyAuditReview, loadAudit, loadAuditReview, markAuditDecision, reviewAudit } from './audit.js'
@@ -822,6 +823,29 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             speakerSidecar,
           },
         ))
+      }
+
+      if (method === 'GET' && path === '/speakers') {
+        const url = new URL(request.url, 'http://local')
+        const dir = url.searchParams.get('dir')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        return send(response, { speakers: readJsonFile(join(resolve(dir), 'speakers.json')) || null })
+      }
+
+      if (method === 'POST' && path === '/speakers/names') {
+        const payload = await readBody(request)
+        if (!payload.dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(payload.dir)) return send(response, { error: 'outside the project root' }, 400)
+        if (!payload.names || typeof payload.names !== 'object' || Array.isArray(payload.names)) {
+          return send(response, { error: 'names must be a cluster-id mapping' }, 400)
+        }
+        const project = resolve(payload.dir)
+        const sidecar = readJsonFile(join(project, 'speakers.json'))
+        if (!sidecar) return send(response, { error: '项目里还没有 speakers.json；请先运行声纹侧车' }, 400)
+        const next = applySpeakerNames(sidecar, payload.names)
+        writeJsonAtomic(join(project, 'speakers.json'), next, { indent: 1, backups: 2 })
+        return send(response, { ok: true, speakers: next })
       }
 
       if (method === 'GET' && path === '/library') {

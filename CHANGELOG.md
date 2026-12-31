@@ -32,6 +32,9 @@ the reasoning is the part that does not survive in the code.
 - The quality report now reads an optional `speakers.json` sidecar and adds
   `speaker_mix` hints for cues that span anonymous clusters or contain mixed
   fragment votes. The panel also shows each quality item's detail line.
+- The project toolbar gains an experimental "说话人" dialog that lists anonymous
+  clusters and turns and lets the user store manual names in `speakers.json`.
+  Names are user notes only; no identity is inferred from audio.
 
 ### Changed
 

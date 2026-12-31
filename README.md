@@ -86,6 +86,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - **转写**：媒体路径与「浏览」按钮，随后开始转写。
 - **任务**：进度条、阶段、日志尾部；运行中的任务右侧有「取消」。
 - **项目**：置顶、显示已移除、删除（仅移除引用或连本地文件一起删除），可更改或打开项目目录；打开项目后可在弹窗中自动翻译、逐条修改（含删除）、导出字幕。
+- **说话人（实验）**：工具栏「说话人」读取项目里的 `speakers.json`，显示匿名簇与话轮，可人工填写角色/声优名字；名字只保存到该项目，不会根据声音自动推断身份。
 
 ## Agent 工具
 
@@ -144,7 +145,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - **梗概与专名仍需复核**：全片通读是辅助信息，人物和术语可能遗漏或写错，且生成质量会随模型波动；重要人名、主题词和固定说法最好写进项目术语表、误写修正或意见，再在质量报告与逐条编辑里确认。
 - **识别复核是证据，不是答案**：定向复听也可能受音乐、实况喊声、角色音和窗口影响；中置信的整句插入/替换尤其可能带入相邻台词或误听。默认只自动应用高置信修正，`medium` 项建议逐条审阅；扩容到 36/48 段能提高全片覆盖，但会增加耗时和待判断项目。自动拆条优先在句读/词边界切分，极端长条仍可能落在次优位置，时间仍按字数比例分配，关键处建议人工核对时间轴。当日文词级单元少于中文时，会改为合并中文分段来对齐，可能保留较长的单条显示时间，以避免空日文条或拆坏日文词。
 - **说话人变化只是候选**：检测基于 MFCC、基频与能量变化，可能漏报也可能误报；不会自动改文本，只在质量报告与智能拆分提示里给出高置信候选（评分 ≥ 0.85）。`subtitle_transcribe` 可用 `speakerCheck:false`（Python worker 为 `--no-speaker-check`）跳过该分析；分析失败只记录提示，不会让转写任务失败。
-- **声纹簇仍是实验能力**：`python/speaker_sidecar.py` 生成的匿名簇在角色音、背景音乐/音效、重叠语音和短句上并不稳定，不能自动命名角色或声优；质量报告会读取 `speakers.json` 的 `speaker_mix` 提示，但面板人工映射与智能拆分尚未接入。可选依赖和输出格式见 [docs/SPEAKER_SIDECAR.md](docs/SPEAKER_SIDECAR.md)。
+- **声纹簇仍是实验能力**：`python/speaker_sidecar.py` 生成的匿名簇在角色音、背景音乐/音效、重叠语音和短句上并不稳定，不能自动命名角色或声优；质量报告会读取 `speakers.json` 的 `speaker_mix` 提示，面板可做基础人工命名，但侧车生成仍需命令行，话轮尚未接入智能拆分。可选依赖和输出格式见 [docs/SPEAKER_SIDECAR.md](docs/SPEAKER_SIDECAR.md)。
 - **界面语言**：面板目前只有简体中文；插件入口的标题与说明提供中英两版。
 - 首次安装约 3 GB（CUDA 版 PyTorch 与模型），需要稳定网络。
 
@@ -158,7 +159,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 
 清理与检测模块的回归测试不依赖模型或真实项目音频：Python 侧用运行时 venv 的 Python 运行
 `python -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection tests.test_speaker_sidecar`，
-Node 侧运行 `node --test tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs`。说话人、审计和拆条测试使用合成信号或虚构文本，不依赖真实项目。
+Node 侧运行 `node --test tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs tests/test_speakers.mjs`。说话人、审计和拆条测试使用合成信号或虚构文本，不依赖真实项目。
 
 ## 许可
 

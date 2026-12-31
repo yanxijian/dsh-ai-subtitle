@@ -135,11 +135,11 @@ test('uses optional speaker sidecar clusters as multi-speaker review hints', () 
   const cues = [cue(1, 2, '二人の会話', '两个人的对话')]
   const sidecar = {
     fragments: [
-      { from: 1, to: 1, cluster: 0, speaker: 'S0', mixed: false },
-      { from: 2, to: 2, cluster: 1, speaker: 'S1', mixed: false },
+      { from: 1, to: 1, cluster: 0, speaker: 'S0', displayName: '女皇', mixed: false },
+      { from: 2, to: 2, cluster: 1, speaker: 'S1', displayName: '道化', mixed: false },
     ],
   }
   const result = scanQuality(cues, spans, { speakerSidecar: sidecar })
   assert.equal(result.counts.speaker_mix, 1)
-  assert.match(result.items[0].detail, /S0\/S1/)
+  assert.match(result.items[0].detail, /女皇\/道化/)
 })

@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01b'
+    const BUILD = 'ui-2027-01-01c'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -543,6 +543,10 @@ window.__ModuleLoader__.load({
       const [mergeDialog, setMergeDialog] = useState(false)
       const [qualityOpen, setQualityOpen] = useState(false)
       const [quality, setQuality] = useState(null)
+      const [speakerOpen, setSpeakerOpen] = useState(false)
+      const [speakerData, setSpeakerData] = useState(null)
+      const [speakerDraft, setSpeakerDraft] = useState({})
+      const [speakerSaving, setSpeakerSaving] = useState(false)
       const [audioDialog, setAudioDialog] = useState(false)
       const [projectsDraft, setProjectsDraft] = useState('')
       const [projectsMove, setProjectsMove] = useState(true)
@@ -845,6 +849,67 @@ window.__ModuleLoader__.load({
         }
         setQuality(result)
         setQualityOpen(true)
+      }
+
+      const openSpeakers = async () => {
+        if (!detail) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        let result
+        try {
+          result = await callApi('/speakers?dir=' + encodeURIComponent(dir))
+        } catch (error) {
+          setNotice('读取说话人侧车失败：' + String(error && error.message ? error.message : error))
+          return
+        }
+        if (!projectStillCurrent(token, dir)) return
+        if (result.error) {
+          setNotice('读取说话人侧车失败：' + result.error)
+          return
+        }
+        const data = result.speakers || null
+        const draft = {}
+        for (const cluster of (data && data.clusters) || []) {
+          draft[String(cluster.id)] = cluster.name || ''
+        }
+        setSpeakerData(data)
+        setSpeakerDraft(draft)
+        setSpeakerOpen(true)
+      }
+
+      const saveSpeakerNames = async () => {
+        if (!detail || !speakerData) return
+        const dir = detail.dir
+        const token = projectEpoch.current
+        setSpeakerSaving(true)
+        try {
+          const names = {}
+          for (const cluster of speakerData.clusters || []) {
+            names[String(cluster.id)] = speakerDraft[String(cluster.id)] || ''
+          }
+          let result
+          try {
+            result = await callApi('/speakers/names', { method: 'POST', body: JSON.stringify({ dir, names }) })
+          } catch (error) {
+            setNotice('保存说话人名字失败：' + String(error && error.message ? error.message : error))
+            return
+          }
+          if (!projectStillCurrent(token, dir)) return
+          if (result.error) {
+            setNotice('保存说话人名字失败：' + result.error)
+            return
+          }
+          const data = result.speakers || null
+          const draft = {}
+          for (const cluster of (data && data.clusters) || []) {
+            draft[String(cluster.id)] = cluster.name || ''
+          }
+          setSpeakerData(data)
+          setSpeakerDraft(draft)
+          setNotice('说话人名字已保存；重新打开质量报告可见更新后的名称')
+        } finally {
+          setSpeakerSaving(false)
+        }
       }
 
       const resplitNow = async () => {
@@ -2668,6 +2733,7 @@ window.__ModuleLoader__.load({
                   h(B, { style: button, onClick: () => setMergeDialog(true), disabled: editing || translateBusy || pendingActions.tidy }, '整理字幕'),
                   h(B, { style: button, onClick: resplitNow, disabled: editing || translateBusy }, '智能拆分'),
                   h(B, { style: button, onClick: openQuality, disabled: !detail.cueList || detail.cueList.length === 0 }, '质量报告'),
+                  h(B, { style: button, onClick: openSpeakers, disabled: editing }, '说话人'),
                   h(
                     B,
                     { style: button, onClick: understandNow, disabled: editing || translateBusy || !review },
@@ -3309,6 +3375,90 @@ window.__ModuleLoader__.load({
                   : null,
               ),
               actions: [h(B, { key: 'close', style: quietButton, onClick: () => setQualityOpen(false) }, '关闭')],
+            })
+          : null,
+
+        speakerOpen
+          ? h(Modal, {
+              title: '说话人（声纹侧车，实验）',
+              subtitle: '匿名簇只表示声音相似；名字由你确认后保存到当前项目的 speakers.json',
+              width: 'min(760px, 94vw)',
+              height: '80vh',
+              onClose: () => setSpeakerOpen(false),
+              children: h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 } },
+                !speakerData
+                  ? h(
+                      'div',
+                      { style: { fontSize: 12, lineHeight: 1.8, color: tokens.text } },
+                      '还没有 speakers.json。请先在项目目录运行声纹侧车（需要可选依赖）：',
+                      h(
+                        'pre',
+                        { style: { ...code, whiteSpace: 'pre-wrap', marginTop: 8, padding: 8, border: '1px solid ' + tokens.border, borderRadius: 6 } },
+                        'python python/speaker_sidecar.py --project "<项目目录>" --backend anime',
+                      ),
+                      '生成后再打开本窗口；侧车只读，不会修改字幕。',
+                    )
+                  : h(
+                      'div',
+                      { style: { display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 } },
+                      h(
+                        'div',
+                        { style: { ...code, color: tokens.text } },
+                        `${(speakerData.engine && speakerData.engine.backend) || 'speaker'} · ${(speakerData.engine && speakerData.engine.model) || ''} · ${((speakerData.audio && speakerData.audio.range) || []).map((value) => Math.round(Number(value))).join('–')} 秒 · ${(speakerData.clusters || []).length} 簇 / ${(speakerData.turns || []).length} 话轮`,
+                      ),
+                      h(
+                        'div',
+                        { style: { fontSize: 12, lineHeight: 1.6, color: tokens.muted } },
+                        '匿名簇只表示声音相似；请结合台词/复听填写角色名或备注。名字只保存在当前项目的 speakers.json。',
+                      ),
+                      h('div', { style: { ...sectionTitle, marginTop: 4 } }, '匿名簇与人工名字'),
+                      h(
+                        'div',
+                        { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                        (speakerData.clusters || []).map((cluster) =>
+                          h(
+                            'div',
+                            { key: 'speaker-cluster-' + cluster.id, style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                            h('span', { style: { ...code, minWidth: 32, color: tokens.accent, fontWeight: 600 } }, 'S' + cluster.id),
+                            h('input', {
+                              style: { ...input, flex: 1 },
+                              value: speakerDraft[String(cluster.id)] || '',
+                              placeholder: '未命名（可填角色或声优）',
+                              onChange: (event) => setSpeakerDraft((previous) => ({ ...previous, [String(cluster.id)]: event.target.value })),
+                            }),
+                            h('span', { style: { ...code, whiteSpace: 'nowrap' } }, `${cluster.windows} 窗 · 相似度 ${Number(cluster.meanSimilarity || 0).toFixed(2)}`),
+                          ),
+                        ),
+                      ),
+                      h('div', { style: { ...sectionTitle, marginTop: 6 } }, '话轮（前 80 个）'),
+                      h(
+                        'div',
+                        { style: { flex: 1, minHeight: 80, overflow: 'auto', border: '1px solid ' + tokens.border, borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 3 } },
+                        (speakerData.turns || []).slice(0, 80).map((turn) =>
+                          h(
+                            'div',
+                            { key: 'speaker-turn-' + turn.start + '-' + turn.cluster, style: code },
+                            `${Math.floor(Number(turn.start) / 60)}:${String(Math.floor(Number(turn.start) % 60)).padStart(2, '0')}–${Math.floor(Number(turn.end) / 60)}:${String(Math.floor(Number(turn.end) % 60)).padStart(2, '0')}  ${speakerDraft[String(turn.cluster)] || turn.displayName || turn.speaker}  · ${turn.windowCount} 窗 · 相似度 ${Number(turn.meanSimilarity || 0).toFixed(2)}`,
+                          ),
+                        ),
+                      ),
+                      (speakerData.fragments || []).some((fragment) => fragment.mixed)
+                        ? h(
+                            'div',
+                            { style: { ...code, color: tokens.warn } },
+                            `mixed 碎片：${(speakerData.fragments || []).filter((fragment) => fragment.mixed).length} 条；建议在「质量报告」里按 speaker_mix 复核。`,
+                          )
+                        : null,
+                    ),
+              ),
+              actions: speakerData
+                ? [
+                    h(B, { key: 'save', style: primary, onClick: saveSpeakerNames, disabled: speakerSaving }, speakerSaving ? '保存中…' : '保存名字'),
+                    h(B, { key: 'close', style: quietButton, onClick: () => setSpeakerOpen(false) }, '关闭'),
+                  ]
+                : [h(B, { key: 'close', style: quietButton, onClick: () => setSpeakerOpen(false) }, '关闭')],
             })
           : null,
 

@@ -156,7 +156,7 @@ export function scanQuality(cues, fragments = [], options = {}) {
         if (fragment) included.push(fragment)
       }
       if (included.length === 0) continue
-      const clusters = [...new Set(included.map((fragment) => String(fragment.speaker || `S${fragment.cluster}`)))]
+      const clusters = [...new Set(included.map((fragment) => String(fragment.displayName || fragment.speaker || `S${fragment.cluster}`)))]
       const mixed = included.filter((fragment) => fragment.mixed)
       if (clusters.length === 1 && mixed.length === 0) continue
       const detail = clusters.length > 1
