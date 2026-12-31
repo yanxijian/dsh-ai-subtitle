@@ -813,10 +813,14 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const speakerChanges = asr.diagnostics && asr.diagnostics.cleanup
           ? asr.diagnostics.cleanup.speakerChanges
           : []
+        const speakerSidecar = readJsonFile(join(project, 'speakers.json'))
         return send(response, scanQuality(
           Array.isArray(cues) ? cues : [],
           asr.fragments,
-          { speakerChanges: Array.isArray(speakerChanges) ? speakerChanges : [] },
+          {
+            speakerChanges: Array.isArray(speakerChanges) ? speakerChanges : [],
+            speakerSidecar,
+          },
         ))
       }
 

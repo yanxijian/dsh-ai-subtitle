@@ -51,6 +51,9 @@ export function scanQuality(cues, fragments = [], options = {}) {
   const sameGap = options.sameGap ?? 0.3
   const speakerChanges = Array.isArray(options.speakerChanges) ? options.speakerChanges : []
   const speakerMinScore = options.speakerMinScore ?? 0.85
+  const sidecarFragments = options.speakerSidecar && Array.isArray(options.speakerSidecar.fragments)
+    ? options.speakerSidecar.fragments
+    : []
   const counts = {}
   const items = []
   const add = (type, cue, detail) => {
@@ -135,6 +138,32 @@ export function scanQuality(cues, fragments = [], options = {}) {
     speakerUsed.add(hit)
     const kind = change.scope === 'boundary' ? '相邻片段' : '片段内'
     add('speaker_change', cues[hit], `疑似说话人变化（${kind}，评分 ${Number(change.score).toFixed(2)}）`)
+  }
+
+  // Optional anonymous speaker clusters from the read-only sidecar.  A cue
+  // that covers fragments from different clusters, or a cluster vote marked
+  // mixed, is a review candidate rather than a confirmed speaker boundary.
+  if (sidecarFragments.length > 0) {
+    const byFragment = new Map()
+    for (const fragment of sidecarFragments) {
+      if (fragment && Number.isFinite(Number(fragment.from))) byFragment.set(String(fragment.from), fragment)
+    }
+    for (const cue of cues) {
+      if (cue.skip) continue
+      const included = []
+      for (let index = Number(cue.from); index <= Number(cue.to); index += 1) {
+        const fragment = byFragment.get(String(index))
+        if (fragment) included.push(fragment)
+      }
+      if (included.length === 0) continue
+      const clusters = [...new Set(included.map((fragment) => String(fragment.speaker || `S${fragment.cluster}`)))]
+      const mixed = included.filter((fragment) => fragment.mixed)
+      if (clusters.length === 1 && mixed.length === 0) continue
+      const detail = clusters.length > 1
+        ? `匿名声纹侧车：本句跨匿名簇 ${clusters.slice(0, 4).join('/')}${mixed.length ? `（另有 ${mixed.length} 条混合投票）` : ''}，可能包含多人或归属不稳`
+        : `匿名声纹侧车：本句簇归属不稳（mixed），可能是多人或短片段误判`
+      add('speaker_mix', cue, detail)
+    }
   }
 
   return { counts, total: Object.values(counts).reduce((sum, value) => sum + value, 0), items }

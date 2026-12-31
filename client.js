@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01a'
+    const BUILD = 'ui-2027-01-01b'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -3294,8 +3294,15 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { key: item.type + '-' + item.from + '-' + item.to, style: { ...code, padding: '4px 0', borderBottom: '1px solid ' + tokens.border } },
-                          h('span', { style: { color: tokens.muted } }, '[' + item.type + '] ' + (item.start !== undefined ? Math.floor(item.start / 60) + ':' + String(Math.floor(item.start % 60)).padStart(2, '0') : item.from + '-' + item.to) + ' '),
-                          h('span', null, String(item.zh || item.jp).slice(0, 80)),
+                          h(
+                            'div',
+                            null,
+                            h('span', { style: { color: tokens.muted } }, '[' + item.type + '] ' + (item.start !== undefined ? Math.floor(item.start / 60) + ':' + String(Math.floor(item.start % 60)).padStart(2, '0') : item.from + '-' + item.to) + ' '),
+                            h('span', null, String(item.zh || item.jp).slice(0, 80)),
+                          ),
+                          item.detail
+                            ? h('div', { style: { color: tokens.muted, marginTop: 2 } }, String(item.detail))
+                            : null,
                         ),
                       ),
                     )

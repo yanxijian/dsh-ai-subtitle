@@ -29,6 +29,9 @@ the reasoning is the part that does not survive in the code.
   mixed/low-confidence hints. The anime-domain backend requires the optional
   `requirements-speaker.txt`; WavLM can use the existing transformers stack.
   It does not assign character names or alter subtitles.
+- The quality report now reads an optional `speakers.json` sidecar and adds
+  `speaker_mix` hints for cues that span anonymous clusters or contain mixed
+  fragment votes. The panel also shows each quality item's detail line.
 
 ### Changed
 
