@@ -36,7 +36,10 @@ export const OVERVIEW_SYSTEM_PROMPT = [
   '  "tricky": [{"heard":"疑似被听错的写法", "likely":"结合上下文推测的正确写法或词", "why":"理由/上下文"}]',
   '}',
   '要求：',
-  '- people 必须区分节目主持人和嘉宾；aliases 收录转写中出现的各种写法、昵称、简称。',
+  '- people 必须区分节目主持人和嘉宾；aliases 收录转写中出现的各种写法、昵称、简称，以及明显的误听写法。',
+  '- people 要尽量完整：除了主持人和嘉宾，朗读剧、短片或提及内容里的角色也要收录；只在少数分段出现但贯穿剧情、问答或本集主题的角色不要漏掉；声优本人与其饰演的角色分开列出。',
+  '- 合并各段笔记时，不要只保留主要人物：各段「专名清单」里的角色名、作品名、固定环节和关键术语都要去重后尽量收进 people/works/terms；hints、术语表和旧版梗概里已确认的专名要优先保留并核对。',
+  '- 如果提供了旧版梗概参考，只把它当作候选线索：当前转写支持的人物、别名、术语要保留；当前转写没有依据的内容不要照抄；当前转写出现的新专名要补进去。',
   '- terms 只保留后续校对最有用的专名、固定说法、节目环节，最多 20 个；不要把普通词汇塞进来。',
   '- tricky 只列你在全篇上下文中有较高把握的听写疑点，最多 6 条；把握不足就写 []，不要猜测。tricky 只供人工查看，不会交给自动校对模型。',
   '- summary 是中文，供人阅读和模型理解；不要只罗列关键词，要说明整片的来龙去脉。',
@@ -46,6 +49,8 @@ export const CHUNK_SYSTEM_PROMPT = [
   '你是日语视频字幕组的资深主编，正在通读一份很长的自动转写。',
   '这是分段阅读阶段：请只记录本段对后续日文校对和翻译有用的信息：人物、昵称、作品/角色/杂志名、固定环节、主要话题、上下文线索、明显的听写疑点。',
   '不要逐句翻译，不要写完整节目 JSON，只输出简洁的中文笔记。尤其要记录本段专名的原文写法和上下文。',
+  '每段末尾必须单列「专名清单」：列出本段出现的全部人名/角色名/昵称/作品名/固定环节/关键术语，保留日文原文写法；明显的误听写成「疑为…」；不要只记主要人物。',
+  '人物、别名和各种误听写法都要保留在笔记里，方便后续全片合并去重；这份笔记会交给只看到各段笔记的合成步骤，漏记的名字不会凭空恢复。',
 ].join('\n')
 
 function clip(value, max = 4000) {
@@ -292,32 +297,82 @@ function contextBlock(hints, glossary) {
   return lines
 }
 
+/**
+ * Compact list of entities from an earlier overview.  Used only as candidate
+ * spellings when an overview is regenerated: the current transcript still has
+ * to support every retained name, but a good previous overview prevents a
+ * regeneration from dropping established characters and their misheard forms.
+ */
+export function overviewReferenceLines(overview) {
+  const lines = []
+  if (!overview) return lines
+  if (Array.isArray(overview.people) && overview.people.length > 0) {
+    lines.push('人物：')
+    for (const person of overview.people.slice(0, 40)) {
+      if (!person || !person.name) continue
+      const aliases = person.aliases && person.aliases.length > 0 ? `（又写作 ${person.aliases.join('、')}）` : ''
+      const role = person.role ? `［${person.role}］` : ''
+      lines.push(`- ${person.name}${aliases}${role}`)
+    }
+  }
+  if (Array.isArray(overview.works) && overview.works.length > 0) {
+    lines.push('作品/节目：')
+    for (const work of overview.works.slice(0, 30)) {
+      if (!work || !work.name) continue
+      lines.push(`- ${work.name}${work.zh ? ' → ' + work.zh : ''}`)
+    }
+  }
+  if (Array.isArray(overview.terms) && overview.terms.length > 0) {
+    lines.push('专名与固定说法：')
+    for (const term of overview.terms.slice(0, 40)) {
+      const name = term.name || term.jp || ''
+      if (!name) continue
+      lines.push(`- ${name}${term.zh ? ' → ' + term.zh : ''}${term.note ? '：' + term.note : ''}`)
+    }
+  }
+  return lines
+}
+
+function referenceBlock(previous) {
+  const reference = overviewReferenceLines(previous)
+  if (reference.length === 0) return []
+  return [
+    '旧版梗概中已记录的人物/作品/术语（只作候选线索；必须用当前转写重新核对，不能照抄当前转写没有支持的内容；当前转写出现的新专名要补进来）：',
+    ...reference,
+    '',
+  ]
+}
+
 /** Prompt for a single-chunk full transcript. */
-export function buildOverviewPrompt(transcript, { hints, glossary } = {}) {
+export function buildOverviewPrompt(transcript, { hints, glossary, previous } = {}) {
   const lines = []
   const context = contextBlock(hints, glossary)
   if (context.length > 0) lines.push(...context, '')
+  lines.push(...referenceBlock(previous))
   lines.push(`全片转写共 ${transcript.segments.length} 条、约 ${transcript.chars} 个日文字符，来源：${transcript.source === 'cues' ? '当前校对后的字幕日文' : '原始 ASR'}。`)
   lines.push('请通读完整转写并输出摘要 JSON：', '', transcriptBlock(transcript.segments))
   return lines.join('\n')
 }
 
 /** Prompt for one chunk of a very long transcript. */
-export function buildChunkNotesPrompt(chunk, index, total, { hints, glossary } = {}) {
+export function buildChunkNotesPrompt(chunk, index, total, { hints, glossary, previous } = {}) {
   const lines = []
   const context = contextBlock(hints, glossary)
   if (context.length > 0) lines.push(...context, '')
+  lines.push(...referenceBlock(previous))
   lines.push(`这是第 ${index + 1}/${total} 段（碎片 ${chunk.from}-${chunk.to}，约 ${chunk.chars} 字符）。请输出本段中文阅读笔记：`, '', transcriptBlock(chunk.segments))
   return lines.join('\n')
 }
 
 /** Prompt for synthesizing per-chunk notes into the final JSON overview. */
-export function buildOverviewSynthesisPrompt(chunkNotes, transcript, { hints, glossary } = {}) {
+export function buildOverviewSynthesisPrompt(chunkNotes, transcript, { hints, glossary, previous } = {}) {
   const lines = []
   const context = contextBlock(hints, glossary)
   if (context.length > 0) lines.push(...context, '')
+  lines.push(...referenceBlock(previous))
   lines.push(`整份转写拆成 ${chunkNotes.length} 段阅读。下面是各段笔记，请综合它们输出最终的全片摘要 JSON。`)
   lines.push(`全片约 ${transcript.segments.length} 条、${transcript.chars} 个日文字符。不要遗漏跨段的节目主题、人物关系、作品名和首尾呼应；不确定的保持不确定。`)
+  lines.push('请把各段「专名清单」中的人物/角色名（含别名与误听写法）、作品名、固定环节和关键术语合并去重后尽量完整地放进 people/works/terms；不要因为某个角色只在一段出现就丢弃。只把笔记和旧版线索中确有依据的内容写进最终 JSON。')
   lines.push('')
   for (let index = 0; index < chunkNotes.length; index += 1) {
     const note = chunkNotes[index]

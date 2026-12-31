@@ -206,6 +206,103 @@ function confidenceRank(value) {
   return value === 'high' ? 2 : value === 'medium' ? 1 : 0
 }
 
+const BOUNDARY_MIN_CHARS = 5
+const BOUNDARY_MIN_SHARE = 0.5
+const BOUNDARY_SEPARATORS = /[\s、，,・]+/u
+
+/**
+ * Compare punctuation-insensitive text while keeping a map back to raw
+ * offsets.  Audit replacements sometimes quote the neighbouring caption;
+ * trimming on raw text keeps the accepted correction readable.
+ */
+function normalizeWithMap(text) {
+  const raw = String(text || '')
+  let normalized = ''
+  const map = []
+  for (let index = 0; index < raw.length;) {
+    const original = String.fromCodePoint(raw.codePointAt(index))
+    const folded = original.normalize('NFKC')
+    if (!/[\s\p{P}\p{S}]/u.test(folded)) {
+      for (const part of folded) {
+        normalized += part
+        map.push({ start: index, end: index + original.length })
+      }
+    }
+    index += original.length
+  }
+  return { normalized, map }
+}
+
+function trimEdgeSeparators(text, side) {
+  const value = String(text || '')
+  return side === 'start' ? value.replace(new RegExp(`^${BOUNDARY_SEPARATORS.source}`, 'u'), '') : value.replace(new RegExp(`${BOUNDARY_SEPARATORS.source}$`, 'u'), '')
+}
+
+/**
+ * Remove a duplicated boundary between an audit replacement and one adjacent
+ * caption.  The model is told not to include neighbouring sentences, but a
+ * re-listen window can still pull them in; silently keeping both copies is
+ * worse than trimming the repeated part.  Only a substantial shared boundary
+ * is removed, so ordinary short echoes are left alone.
+ */
+function trimBoundary(text, neighbor, side) {
+  const left = normalizeWithMap(text)
+  const right = normalizeWithMap(neighbor)
+  // Compare code points, not UTF-16 code units: the map is built per code
+  // point and non-BMP characters (for example a surrogate-pair name) would
+  // otherwise shift the raw slice by one character.
+  const leftChars = Array.from(left.normalized)
+  const rightChars = Array.from(right.normalized)
+  const shorter = Math.min(leftChars.length, rightChars.length)
+  if (shorter < BOUNDARY_MIN_CHARS) return text
+  const minimum = Math.max(BOUNDARY_MIN_CHARS, Math.ceil(shorter * BOUNDARY_MIN_SHARE))
+  let matched = 0
+  for (let size = shorter; size >= minimum; size -= 1) {
+    const a = (side === 'end' ? leftChars.slice(-size) : leftChars.slice(0, size)).join('')
+    const b = (side === 'end' ? rightChars.slice(0, size) : rightChars.slice(-size)).join('')
+    if (a === b) {
+      matched = size
+      break
+    }
+  }
+  if (matched === 0) return text
+  if (side === 'end') {
+    const rawStart = left.map[left.map.length - matched].start
+    return trimEdgeSeparators(String(text).slice(0, rawStart), 'end')
+  }
+  const rawEnd = left.map[matched - 1].end
+  return trimEdgeSeparators(String(text).slice(rawEnd), 'start')
+}
+
+/** Character edit distance, used only to spot overlapping near-duplicate captions. */
+function editDistance(left, right) {
+  const a = Array.from(left)
+  const b = Array.from(right)
+  if (a.length === 0) return b.length
+  if (b.length === 0) return a.length
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let row = 1; row <= a.length; row += 1) {
+    const current = [row]
+    for (let column = 1; column <= b.length; column += 1) {
+      current[column] = Math.min(
+        previous[column] + 1,
+        current[column - 1] + 1,
+        previous[column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1),
+      )
+    }
+    previous = current
+  }
+  return previous[b.length]
+}
+
+function nearDuplicate(left, right) {
+  const a = normalizeWithMap(left).normalized
+  const b = normalizeWithMap(right).normalized
+  const longest = Math.max(a.length, b.length)
+  if (longest < 6) return false
+  return 1 - editDistance(a, b) / longest >= 0.65
+}
+
 /**
  * Apply eligible audit corrections to raw asr.json before cues exist. This is
  * deliberately transactional: if anything is unclear, the caller can re-run
@@ -226,6 +323,13 @@ export function applyAuditReview(projectDir, review, options = {}) {
   const byId = new Map(audit.suspects.map((suspect) => [suspect.id, suspect]))
   let fragments = Array.isArray(asr.fragments) ? asr.fragments.map((fragment) => ({ ...fragment })) : []
   const applied = []
+  const skipped = []
+  const previousEntries = Array.isArray(asr.auditApplied) ? asr.auditApplied : []
+  const previousById = new Map(previousEntries.map((entry) => [String(entry.id), entry]))
+  const acceptedSpans = previousEntries
+    .map((entry) => ({ start: Number(entry.start), end: Number(entry.end), id: String(entry.id) }))
+    .filter((span) => Number.isFinite(span.start) && Number.isFinite(span.end) && span.end > span.start)
+  const eligible = []
   for (const item of reviewData.items || []) {
     if (acceptedIds && !acceptedIds.has(String(item.id))) continue
     const explicitlyAccepted = acceptedIds !== null && acceptedIds.has(String(item.id)) && item.action === 'uncertain' && Boolean(item.jp)
@@ -233,6 +337,27 @@ export function applyAuditReview(projectDir, review, options = {}) {
     if (!item.jp || confidenceRank(item.confidence) < minimum) continue
     const suspect = byId.get(item.id)
     if (!suspect) continue
+    const previousEntry = previousById.get(String(item.id))
+    // IDs are assigned per audit run.  Re-applying the same review must be
+    // idempotent, but a later audit may reuse s1 for a different span.
+    // Compare against the original suspect span: absorbing a near-duplicate
+    // neighbour can move the applied span earlier than its source suspect.
+    const storedStart = previousEntry ? (previousEntry.suspectStart ?? previousEntry.start) : null
+    const sameStart = storedStart != null && Math.abs(Number(storedStart) - Number(suspect.start)) <= 0.05
+    const sameText = previousEntry && String(previousEntry.jp || '') === String(item.jp || '')
+    if (sameText && (storedStart == null || sameStart)) {
+      skipped.push({ id: item.id, reason: '该项已经应用过' })
+      continue
+    }
+    eligible.push({ item, suspect })
+  }
+  // Resolve overlaps in favour of higher-confidence evidence, then by time.
+  // A long replace and a short insert can cover the same re-listened gap and
+  // both be marked medium.  Applying both would overwrite the first result.
+  eligible.sort((left, right) => confidenceRank(right.item.confidence) - confidenceRank(left.item.confidence)
+    || Number(left.suspect.start) - Number(right.suspect.start)
+    || String(left.item.id).localeCompare(String(right.item.id)))
+  for (const { item, suspect } of eligible) {
     const start = Number(suspect.start)
     const end = Number(suspect.end)
     // VAD padding makes adjacent captions overlap by a few hundredths of a
@@ -243,15 +368,67 @@ export function applyAuditReview(projectDir, review, options = {}) {
       const shorter = Math.min(Number(fragment.end) - Number(fragment.start), end - start)
       return overlap > 0.05 && shorter > 0 && overlap >= shorter * 0.5
     })
+    let spanStart = overlapping.length > 0 ? Math.min(start, ...overlapping.map((fragment) => Number(fragment.start))) : start
+    let spanEnd = overlapping.length > 0 ? Math.max(end, ...overlapping.map((fragment) => Number(fragment.end))) : end
+    const conflict = acceptedSpans.find((span) => span.id !== String(item.id)
+      && Math.min(span.end, spanEnd) - Math.max(span.start, spanStart) > 0.05)
+    if (conflict) {
+      skipped.push({ id: item.id, reason: `与已应用的 ${conflict.id} 时间重叠` })
+      continue
+    }
+    const remaining = fragments
+      .filter((fragment) => !overlapping.includes(fragment))
+      .sort((left, right) => Number(left.start) - Number(right.start) || Number(left.end) - Number(right.end))
+    const nextIndex = remaining.findIndex((fragment) => Number(fragment.start) >= spanStart)
+    const previous = nextIndex > 0 ? remaining[nextIndex - 1] : nextIndex === -1 ? remaining[remaining.length - 1] : null
+    const next = nextIndex >= 0 ? remaining[nextIndex] : null
+    let text = String(item.jp).trim()
+    // Only inspect captions that really sit at this suspect's boundary.
+    if (previous && spanStart - Number(previous.end) <= 1.5) text = trimBoundary(text, previous.text, 'start')
+    if (next && Number(next.start) - spanEnd <= 1.5) text = trimBoundary(text, next.text, 'end')
+    text = text.trim()
+    if (!text) {
+      skipped.push({ id: item.id, reason: '去掉与相邻字幕重复的文字后为空' })
+      continue
+    }
+    // A VAD overlap can leave a second, slightly different copy of the same
+    // phrase next to the replaced fragment (for example two ASR passes that
+    // disagree on the first word).
+    // Swallow only time-overlapping fragments with very similar text.
+    const absorbed = fragments.filter((fragment) => !overlapping.includes(fragment)
+      && Math.min(Number(fragment.end), spanEnd) - Math.max(Number(fragment.start), spanStart) > 0.05
+      && nearDuplicate(text, fragment.text))
+    if (absorbed.length > 0) {
+      overlapping.push(...absorbed)
+      spanStart = Math.min(spanStart, ...absorbed.map((fragment) => Number(fragment.start)))
+      spanEnd = Math.max(spanEnd, ...absorbed.map((fragment) => Number(fragment.end)))
+      const lateConflict = acceptedSpans.find((span) => span.id !== String(item.id)
+        && Math.min(span.end, spanEnd) - Math.max(span.start, spanStart) > 0.05)
+      if (lateConflict) {
+        skipped.push({ id: item.id, reason: `与已应用的 ${lateConflict.id} 时间重叠` })
+        continue
+      }
+    }
     const replacement = {
-      start: overlapping.length > 0 ? Math.min(start, ...overlapping.map((fragment) => Number(fragment.start))) : start,
-      end: overlapping.length > 0 ? Math.max(end, ...overlapping.map((fragment) => Number(fragment.end))) : end,
-      text: item.jp,
+      start: spanStart,
+      end: spanEnd,
+      text,
       auditId: item.id,
     }
     fragments = fragments.filter((fragment) => !overlapping.includes(fragment))
     fragments.push(replacement)
-    applied.push({ id: item.id, action: item.action, confidence: item.confidence, jp: item.jp, zh: item.zh || '' })
+    acceptedSpans.push({ start: spanStart, end: spanEnd, id: item.id })
+    applied.push({
+      id: item.id,
+      action: item.action,
+      confidence: item.confidence,
+      jp: item.jp,
+      zh: item.zh || '',
+      start: spanStart,
+      end: spanEnd,
+      suspectStart: start,
+      suspectEnd: end,
+    })
   }
   fragments.sort((left, right) => Number(left.start) - Number(right.start) || Number(left.end) - Number(right.end))
   if (applied.length > 0) {
@@ -262,7 +439,7 @@ export function applyAuditReview(projectDir, review, options = {}) {
     asr.auditApplied = [...byId.values()]
     writeJsonAtomic(asrPath, asr, { indent: 1, backups: 3 })
   }
-  return { applied, total: applied.length }
+  return { applied, total: applied.length, skipped }
 }
 
 /** Mark a review item as accepted or ignored after human confirmation. */

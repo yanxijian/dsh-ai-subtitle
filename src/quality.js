@@ -4,11 +4,39 @@
  */
 
 const KANA = /[\u3040-\u30ff]/
+const OVERLAP_STRIP = /[\s、。？！…,.!?]/g
+const MIN_OVERLAP = 4
 
 function timeOf(cue, fragments) {
   const start = cue.start !== undefined ? cue.start : (fragments[Number(cue.from) - 1] || {}).start
   const end = cue.end !== undefined ? cue.end : (fragments[Number(cue.to) - 1] || {}).end
   return { start, end }
+}
+
+/** Normalize a line for boundary comparison; punctuation is not speech. */
+function overlapText(value) {
+  return String(value || '').replace(OVERLAP_STRIP, '')
+}
+
+/**
+ * Find a repeated phrase where the previous line's tail reappears near the
+ * start of the next line. A few leading characters are allowed because an ASR
+ * rollback may keep a particle or demonstrative before the repeated clause.
+ * This is only a quality hint; the adjacent gap and shared text decide whether
+ * to report it for review.
+ */
+function tailOverlap(previous, current, maxLead = 4) {
+  const a = overlapText(previous)
+  const b = overlapText(current)
+  const longest = Math.min(a.length, b.length)
+  for (let length = longest; length >= MIN_OVERLAP; length -= 1) {
+    const suffix = a.slice(a.length - length)
+    const at = b.indexOf(suffix)
+    if (at >= 0 && at <= maxLead) {
+      return { length, at, carried: at + length, shorter: Math.min(a.length, b.length) }
+    }
+  }
+  return null
 }
 
 /**
@@ -21,6 +49,8 @@ export function scanQuality(cues, fragments = [], options = {}) {
   const maxZh = options.maxZh ?? 30
   const minRatio = options.minRatio ?? 0.35
   const sameGap = options.sameGap ?? 0.3
+  const speakerChanges = Array.isArray(options.speakerChanges) ? options.speakerChanges : []
+  const speakerMinScore = options.speakerMinScore ?? 0.85
   const counts = {}
   const items = []
   const add = (type, cue, detail) => {
@@ -54,7 +84,57 @@ export function scanQuality(cues, fragments = [], options = {}) {
       const gap = timeOf(cue, fragments).start - timeOf(previous, fragments).end
       const sameText = cue.jp === previous.jp && (!zh || !previous.zh || zh === previous.zh)
       if (sameText && gap < sameGap) add('duplicate', cue, '与上一条几乎同时重复')
+      if (!sameText && gap <= sameGap) {
+        const overlap = tailOverlap(previous.jp, cue.jp)
+        if (
+          overlap
+          && overlap.length >= Math.max(MIN_OVERLAP, overlap.shorter * 0.35)
+        ) {
+          add('overlap', cue, `与上一条尾部重叠 ${overlap.length} 字，可能为回卷重复`)
+        } else {
+          const previousText = overlapText(previous.jp)
+          const currentText = overlapText(cue.jp)
+          if (
+            previousText.length >= MIN_OVERLAP
+            && currentText.length >= MIN_OVERLAP
+            && previousText.includes(currentText)
+            && currentText.length < previousText.length
+          ) {
+            add('overlap', cue, `当前条全文包含在上一条中（${currentText.length} 字），可能为回卷重复`)
+          } else if (
+            previousText.length >= MIN_OVERLAP
+            && currentText.length > previousText.length
+            && currentText.endsWith(previousText)
+          ) {
+            add('overlap', cue, `当前条尾部重复上一条全文 ${previousText.length} 字，可能为回卷重复`)
+          }
+        }
+      }
     }
+  }
+
+  // Speaker-change candidates are computed from the audio; attach only the
+  // strongest candidate to each cue so the report stays actionable.
+  const speakerUsed = new Set()
+  for (const change of [...speakerChanges].sort((a, b) => Number(b.score || 0) - Number(a.score || 0))) {
+    if (Number(change.score || 0) < speakerMinScore || !Number.isFinite(Number(change.changeAt))) continue
+    const at = Number(change.changeAt)
+    const scoped = (change.scope === 'boundary' || change.scope === 'fragment') && Number.isFinite(Number(change.from))
+    const from = Number(change.from)
+    const to = Number.isFinite(Number(change.to)) ? Number(change.to) : from
+    const hit = cues.findIndex((item, index) => {
+      if (speakerUsed.has(index) || item.skip) return false
+      if (scoped) {
+        const requiredTo = change.scope === 'boundary' ? to : from
+        return Number(item.from) <= from && Number(item.to) >= requiredTo
+      }
+      const span = timeOf(item, fragments)
+      return at >= span.start - 0.05 && at <= span.end + 0.05
+    })
+    if (hit < 0) continue
+    speakerUsed.add(hit)
+    const kind = change.scope === 'boundary' ? '相邻片段' : '片段内'
+    add('speaker_change', cues[hit], `疑似说话人变化（${kind}，评分 ${Number(change.score).toFixed(2)}）`)
   }
 
   return { counts, total: Object.values(counts).reduce((sum, value) => sum + value, 0), items }

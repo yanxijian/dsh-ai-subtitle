@@ -33,6 +33,10 @@ import wave
 
 import numpy as np
 
+from hallucination import detect_hallucinations
+from overlap import dedupe_overlapping_fragments
+from speaker import detect_speaker_changes
+
 
 def emit(**kwargs):
     print(json.dumps(kwargs, ensure_ascii=False), flush=True)
@@ -183,16 +187,28 @@ def caption_chars(text):
     return len(re.sub(r"\s+", "", text or ""))
 
 
-def detect_suspects(audio, rate, fragments, pieces=None):
+def detect_suspects(audio, rate, fragments, pieces=None, ignored_spans=None):
     """Flag captions or audio spans that may contain missed or misheard speech.
 
     The checks are deliberately conservative: a long caption with very few
     characters, a long multi-caption piece with low text density, and speech
     energy not covered by any caption. These are review candidates, not facts.
+
+    ``ignored_spans`` marks intervals intentionally removed by the automatic
+    cleanup pass. They still count as covered here; otherwise removing a
+    music-only fragment would make the same region look like missing speech.
     """
     ordered = sorted(fragments, key=lambda item: (item["start"], item["end"]))
     if pieces is None:
         pieces = plan_pieces(audio, rate)
+    ignored = []
+    for span in ignored_spans or []:
+        try:
+            begin, end = float(span[0]), float(span[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if end > begin:
+            ignored.append((begin, end))
     suspects = []
 
     for index, fragment in enumerate(ordered, 1):
@@ -217,6 +233,8 @@ def detect_suspects(audio, rate, fragments, pieces=None):
     for index, (begin, end) in enumerate(pieces, 1):
         duration = max(0.0, end - begin)
         if duration < 5.0:
+            continue
+        if any(begin >= a - 0.05 and end <= b + 0.05 for a, b in ignored):
             continue
         members = [
             (position, fragment)
@@ -260,6 +278,10 @@ def detect_suspects(audio, rate, fragments, pieces=None):
         for fragment in ordered:
             start_frame = max(0, int(float(fragment["start"]) / 0.02) - 1)
             end_frame = min(count, int(np.ceil(float(fragment["end"]) / 0.02)) + 1)
+            covered[start_frame:end_frame] = True
+        for begin, end in ignored:
+            start_frame = max(0, int(begin / 0.02) - 1)
+            end_frame = min(count, int(np.ceil(end / 0.02)) + 1)
             covered[start_frame:end_frame] = True
         uncovered = active & ~covered
         minimum = int(round(AUDIT_GAP_MIN_SECONDS / 0.02))
@@ -877,15 +899,68 @@ def main():
     parser.add_argument("--model", default="kotoba-tech/kotoba-whisper-v2.0")
     parser.add_argument("--language", default="ja")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--no-auto-cleanup", action="store_true",
+                        help="keep raw fragments: skip rollback merging and hallucination cleanup")
+    parser.add_argument("--no-strong-isolation", action="store_true",
+                        help="disable the extra strong-isolation hallucination rules C/D (A/B remain active)")
+    parser.add_argument("--no-speaker-check", action="store_true",
+                        help="skip the advisory speaker-change analysis")
     args = parser.parse_args()
 
     audio, rate = read_wav(args.audio)
     if rate != 16000:
         raise SystemExit("expected 16 kHz wav, got %d" % rate)
     fragments, device, granularity = transcribe_torch(args, audio, rate)
-    suspects = detect_suspects(audio, rate, fragments)
+
+    overlap_merges = []
+    auto_removed = []
+    ignored_spans = []
+    if not args.no_auto_cleanup:
+        # Keep line boundaries and real repeated responses: only clear
+        # one-to-one rollbacks (with real time overlap) are folded before
+        # translation.  The broader dedupe remains available to callers and
+        # for the quality report.  --no-auto-cleanup keeps the raw transcript.
+        fragments, overlap_merges = dedupe_overlapping_fragments(fragments, rollback_only=True)
+        if overlap_merges:
+            emit(type="info", msg="overlap cleanup: merged %d fragment(s)" % len(overlap_merges))
+
+        hallucinations = detect_hallucinations(fragments, strong_isolation=not args.no_strong_isolation)
+        if hallucinations["remove"]:
+            remove_indices = set(hallucinations["remove"])
+            auto_removed = hallucinations["removed"]
+            ignored_spans = [
+                (item["start"], item["end"]) for item in auto_removed
+                if isinstance(item, dict) and item.get("end", 0) > item.get("start", 0)
+            ]
+            fragments = [
+                fragment for index, fragment in enumerate(fragments, 1)
+                if index not in remove_indices
+            ]
+            emit(
+                type="info",
+                msg="hallucination cleanup: removed %d fragment(s) in %d span(s)"
+                % (len(remove_indices), len(auto_removed)),
+            )
+
+    if not fragments:
+        raise NoSpeechDetectedError("no speech detected: every fragment was removed as non-speech")
+
+    pieces = plan_pieces(audio, rate)
+    suspects = detect_suspects(audio, rate, fragments, pieces=pieces, ignored_spans=ignored_spans)
     if suspects:
         emit(type="info", msg="recognition audit: %d suspicious span(s)" % len(suspects))
+
+    speaker_changes = []
+    if not args.no_speaker_check:
+        try:
+            speaker_changes = detect_speaker_changes(fragments, audio, rate)
+            if speaker_changes:
+                emit(type="info", msg="speaker change candidates: %d" % len(speaker_changes))
+        except Exception as exc:
+            # Speaker hints are advisory; a failed screening pass must not turn
+            # a successful transcription into a failed job.
+            emit(type="info", msg="speaker change analysis skipped: %s" % str(exc)[:160])
+            speaker_changes = []
 
     payload = {
         "audio": args.audio,
@@ -894,7 +969,20 @@ def main():
         "language": args.language,
         "granularity": granularity,
         "fragments": fragments,
-        "diagnostics": {"version": 1, "suspects": suspects},
+        "diagnostics": {
+            "version": 2,
+            "suspects": suspects,
+            "cleanup": {
+                "overlapMerges": overlap_merges,
+                "autoRemoved": auto_removed,
+                "ignoredSpans": [list(span) for span in ignored_spans],
+                "speakerChanges": speaker_changes,
+                "indexBasis": {
+                    "overlapMerges": "0-based indices in the pre-merge fragment list",
+                    "autoRemoved": "1-based indices in the post-merge fragment list",
+                },
+            },
+        },
     }
     atomic_write_json(args.out, payload)
     try:

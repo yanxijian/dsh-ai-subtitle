@@ -389,34 +389,171 @@ function chunkText(value, max) {
   return out
 }
 
-/** Split into exactly count parts, cutting at the nearest space. */
-function splitExact(value, count) {
-  const trimmed = value.trim()
-  const out = []
-  let start = 0
-  for (let index = 1; index < count; index += 1) {
-    const target = Math.round((trimmed.length * index) / count)
-    let cut = trimmed.lastIndexOf(' ', target)
-    if (cut <= start) cut = target
-    out.push(trimmed.slice(start, cut).trim())
-    start = cut
-  }
-  out.push(trimmed.slice(start).trim())
-  return out.filter(Boolean)
+const CLAUSE_PATTERN = /[^、。，！？…?!．；：]+[、。，！？…?!．；：]*/g
+const WORDLIKE = /[\p{L}\p{N}]/u
+
+function hasWordLike(value) {
+  return WORDLIKE.test(String(value || ''))
 }
 
-/** Divide the Japanese text into count parts, preferring punctuation boundaries. */
-function splitJapanese(value, count) {
-  const parts = value.match(/[^、。！？…]+[、。！？…]?/g) || [value]
-  if (parts.length === count) return parts
+/** Natural clauses; anything before the first match is kept as a separate atom. */
+function clausesOf(value) {
+  const text = String(value || '')
   const out = []
-  let consumed = 0
-  for (let i = 0; i < count; i += 1) {
-    const end = Math.round((value.length * (i + 1)) / count)
-    out.push(value.slice(consumed, end))
-    consumed = end
+  let last = 0
+  for (const match of text.matchAll(CLAUSE_PATTERN)) {
+    if (match.index > last) {
+      const gap = text.slice(last, match.index).trim()
+      if (gap) out.push(gap)
+    }
+    const part = match[0].trim()
+    if (part) out.push(part)
+    last = match.index + match[0].length
   }
-  return out
+  if (last < text.length) {
+    const tail = text.slice(last).trim()
+    if (tail) out.push(tail)
+  }
+  return out.length > 0 ? out : [text.trim()].filter(Boolean)
+}
+
+/** Word-like tokens for CJK text, used only when punctuation is insufficient. */
+function wordsOf(value, locale) {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      const segmenter = new Intl.Segmenter(locale, { granularity: 'word' })
+      // Keep whitespace tokens so Latin words inside a Japanese cue do not
+      // become concatenated when only word boundaries are available.
+      const pieces = Array.from(segmenter.segment(String(value || '')), (entry) => entry.segment).filter((entry) => entry.length > 0)
+      if (pieces.length > 1) return pieces
+    }
+  } catch {
+    // Older runtimes without Intl.Segmenter fall through to the character cut.
+  }
+  return []
+}
+
+/**
+ * Attach punctuation/space-only tokens to their neighbouring word so that a
+ * split never produces a punctuation-only cue.
+ */
+function attachBoundaryPunctuation(atoms) {
+  const out = []
+  let pending = ''
+  for (const atom of atoms) {
+    if (hasWordLike(atom)) {
+      out.push(pending + atom)
+      pending = ''
+    } else if (out.length > 0 && !pending) {
+      out[out.length - 1] += atom
+    } else {
+      pending += atom
+    }
+  }
+  if (pending) {
+    if (out.length > 0) out[out.length - 1] += pending
+    else if (pending.trim()) out.push(pending)
+  }
+  return out.filter((part) => part.trim())
+}
+
+function wordUnits(value, locale) {
+  return attachBoundaryPunctuation(wordsOf(value, locale))
+}
+
+/**
+ * Group consecutive atoms into count parts close to equal visual length.
+ * Clauses and words are never cut; only boundaries between them move.
+ */
+function groupAtoms(atoms, count) {
+  const n = atoms.length
+  if (count <= 0) return []
+  if (count === 1) return [atoms.join('').trim()]
+  if (n < count) return null
+  const prefix = [0]
+  for (const atom of atoms) prefix.push(prefix[prefix.length - 1] + atom.length)
+  const total = prefix[n]
+  const target = total / count
+  const inf = Number.POSITIVE_INFINITY
+  const cost = Array.from({ length: count + 1 }, () => Array(n + 1).fill(inf))
+  const from = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-1))
+  cost[0][0] = 0
+  for (let groups = 1; groups <= count; groups += 1) {
+    for (let end = groups; end <= n - (count - groups); end += 1) {
+      for (let start = groups - 1; start < end; start += 1) {
+        if (!Number.isFinite(cost[groups - 1][start])) continue
+        const length = prefix[end] - prefix[start]
+        const next = cost[groups - 1][start] + (length - target) ** 2
+        if (next < cost[groups][end]) {
+          cost[groups][end] = next
+          from[groups][end] = start
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(cost[count][n])) return null
+  const bounds = []
+  let end = n
+  for (let groups = count; groups >= 1; groups -= 1) {
+    const start = from[groups][end]
+    bounds.unshift([start, end])
+    end = start
+  }
+  return bounds.map(([start, finish]) => atoms.slice(start, finish).join('').trim()).filter(Boolean)
+}
+
+function splitByCharacters(value, count) {
+  const chars = Array.from(String(value || '').trim())
+  if (chars.length === 0) return []
+  const parts = []
+  let start = 0
+  for (let index = 0; index < count && start < chars.length; index += 1) {
+    const remainingParts = count - index
+    const remaining = chars.length - start
+    const size = Math.max(1, Math.ceil(remaining / remainingParts))
+    parts.push(chars.slice(start, start + size).join('').trim())
+    start += size
+  }
+  if (start < chars.length) parts.push(chars.slice(start).join('').trim())
+  return parts.filter(Boolean)
+}
+
+function compactText(value) {
+  return String(value || '').replace(/\s+/g, '')
+}
+
+/**
+ * Split CJK text into at most count parts.  Prefer punctuation clauses, then
+ * word boundaries; a raw character cut can split a word in the middle.
+ */
+function splitAtoms(value, count, locale) {
+  const text = String(value || '').trim()
+  if (!text) return []
+  if (count <= 1) return [text]
+  const clauses = attachBoundaryPunctuation(clausesOf(text))
+  if (clauses.length >= count) {
+    const grouped = groupAtoms(clauses, count)
+    if (grouped && compactText(grouped.join('')) === compactText(text)) return grouped
+  }
+  // When there are fewer natural clauses than requested parts, use word units
+  // and accept fewer parts rather than cutting inside a word or an English
+  // token.  Callers use the actual returned count for timing and alignment.
+  const units = wordUnits(text, locale)
+  if (units.length > 0) {
+    const grouped = groupAtoms(units, Math.min(count, units.length))
+    if (grouped && compactText(grouped.join('')) === compactText(text)) return grouped
+  }
+  if (clauses.length > 0) {
+    const grouped = groupAtoms(clauses, Math.min(count, clauses.length))
+    if (grouped && compactText(grouped.join('')) === compactText(text)) return grouped
+  }
+  // Defensive fallback: never drop characters or punctuation.
+  return splitByCharacters(text, Math.min(count, Array.from(text).length))
+}
+
+/** Divide Japanese text into count parts, preferring punctuation and words. */
+function splitJapanese(value, count) {
+  return splitAtoms(value, count, 'ja')
 }
 
 /**
@@ -485,11 +622,12 @@ export function splitLongCues(cues, fragments, options = {}) {
       zhParts = zh.length > maxZh
         ? (() => {
             const chunks = chunkText(zh, maxZh)
-            return chunks.length >= pieces ? chunks : splitExact(zh, pieces)
+            return chunks.length >= pieces ? chunks : splitAtoms(zh, pieces, 'zh')
           })()
-        : splitExact(zh, pieces)
+        : splitAtoms(zh, pieces, 'zh')
       const total = zhParts.reduce((sum, part) => sum + part.length, 0)
       const longest = Math.max(...zhParts.map((part) => part.length))
+      if (zhParts.length < pieces) break
       if ((longest / total) * span <= maxSeconds || pieces >= 12) break
       pieces += 1
     }
@@ -497,7 +635,20 @@ export function splitLongCues(cues, fragments, options = {}) {
       result.push(cue)
       continue
     }
-    const jpParts = splitJapanese(jp, zhParts.length)
+    let jpParts = splitJapanese(jp, zhParts.length)
+    if (jpParts.length === 0) jpParts = ['']
+    // Japanese can have fewer natural word units than Chinese (for example a
+    // short reply or a punctuation-heavy alphanumeric list).  Reduce the
+    // Chinese side to the same count instead of hard-cutting Japanese words.
+    if (zhParts.length > jpParts.length) {
+      const grouped = groupAtoms(zhParts, jpParts.length)
+      if (grouped && grouped.length === jpParts.length) {
+        zhParts = grouped
+      } else {
+        jpParts = [jp]
+        zhParts = [zh]
+      }
+    }
     const totalChars = zhParts.reduce((sum, part) => sum + part.length, 0)
     const round = (value) => Number(value.toFixed(3))
     let cursor = start

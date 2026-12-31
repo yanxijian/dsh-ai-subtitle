@@ -652,6 +652,7 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             current.report(4, 'audit', '正在定向复听可疑段…')
             await runtime.auditCandidates(dir, {
               model: runtime.modelName || DEFAULT_MODEL,
+              maxSuspects: payload.maxSuspects,
               signal: current.signal,
             })
             current.report(78, 'audit', '正在结合全片摘要复核候选…')
@@ -809,7 +810,14 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const asr = readJsonFile(join(project, 'asr.json'))
         const cues = readJsonFile(join(project, 'cues.json'))
         if (!asr || !Array.isArray(asr.fragments)) return send(response, { error: '项目里没有识别结果' }, 400)
-        return send(response, scanQuality(Array.isArray(cues) ? cues : [], asr.fragments))
+        const speakerChanges = asr.diagnostics && asr.diagnostics.cleanup
+          ? asr.diagnostics.cleanup.speakerChanges
+          : []
+        return send(response, scanQuality(
+          Array.isArray(cues) ? cues : [],
+          asr.fragments,
+          { speakerChanges: Array.isArray(speakerChanges) ? speakerChanges : [] },
+        ))
       }
 
       if (method === 'GET' && path === '/library') {
@@ -996,7 +1004,13 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         try {
           const mediaPath = resolve(body.media)
           rememberMedia(target, mediaPath)
-          const job = target.transcribe({ media: mediaPath, model: body.model })
+          const job = target.transcribe({
+            media: mediaPath,
+            model: body.model,
+            autoCleanup: body.autoCleanup,
+            strongIsolation: body.strongIsolation,
+            speakerCheck: body.speakerCheck,
+          })
           return send(response, { jobId: job.id, projectDir: job.projectDir })
         } catch (error) {
           return send(response, { error: String(error.message || error) }, 400)
@@ -1159,8 +1173,12 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
         const job = startJob('resplit', `智能拆分 ${basename(dir)}`, async (current) => {
           const baseRevision = cuesFingerprint(cues)
           const route = await resolveRoute(llm(), { provider: payload.provider, model: payload.model, projectDir: dir })
+          const speakerChanges = asr.diagnostics && asr.diagnostics.cleanup
+            ? asr.diagnostics.cleanup.speakerChanges
+            : []
           const result = await resplitAll(llm(), cues, asr.fragments, {
             route,
+            speakerChanges: Array.isArray(speakerChanges) ? speakerChanges : [],
             signal: current.signal,
             onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
           })

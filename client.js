@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2026-12-29a'
+    const BUILD = 'ui-2027-01-01a'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -1592,7 +1592,15 @@ window.__ModuleLoader__.load({
             setNotice('采用失败：' + result.error)
             return
           }
-          setNotice('已采用识别复核建议 ' + id + (result.total ? '（写入 ' + result.total + ' 处）' : ''))
+          const skipped = Array.isArray(result.skipped) ? result.skipped : []
+          if (result.total) {
+            setNotice('已采用识别复核建议 ' + id + '（写入 ' + result.total + ' 处）'
+              + (skipped.length ? '；跳过：' + skipped.map((item) => item.reason || '未写入').join('；') : ''))
+          } else if (skipped.length) {
+            setNotice('未写入识别复核建议 ' + id + '：' + skipped.map((item) => item.reason || '未写入').join('；'))
+          } else {
+            setNotice('没有可应用的改动：' + id)
+          }
           await openProject({ dir })
         } finally {
           endAction('auditDecision')

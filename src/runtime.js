@@ -445,7 +445,7 @@ export class Runtime {
     return dest
   }
 
-  transcribe({ media, model, language = 'ja', device = 'cuda' }) {
+  transcribe({ media, model, language = 'ja', device = 'cuda', autoCleanup = true, strongIsolation = true, speakerCheck = true }) {
     const L = this.L
     const mediaPath = resolve(media)
     if (!existsSync(mediaPath)) throw new Error(`media not found: ${mediaPath}`)
@@ -496,16 +496,20 @@ export class Runtime {
 
       job.report(21, 'asr', transcribeMessage('loading model'))
       const worker = join(packageDir(), 'python', 'worker.py')
+      const workerArgs = [
+        worker, 'transcribe',
+        '--audio', wav,
+        '--out', asrPath,
+        '--model', model || DEFAULT_MODEL,
+        '--language', language,
+        '--device', device,
+      ]
+      if (autoCleanup === false) workerArgs.push('--no-auto-cleanup')
+      if (autoCleanup !== false && strongIsolation === false) workerArgs.push('--no-strong-isolation')
+      if (speakerCheck === false) workerArgs.push('--no-speaker-check')
       const child = run(
         L.venvPython,
-        [
-          worker, 'transcribe',
-          '--audio', wav,
-          '--out', asrPath,
-          '--model', model || DEFAULT_MODEL,
-          '--language', language,
-          '--device', device,
-        ],
+        workerArgs,
         {
           env: hfEnv(L),
           signal: job.signal,
@@ -540,12 +544,19 @@ export class Runtime {
       job.report(100, 'done', '')
 
       const chars = fragments.reduce((sum, f) => sum + (f.text || '').length, 0)
+      const cleanup = (asr.diagnostics && asr.diagnostics.cleanup) || {}
+      const merged = Array.isArray(cleanup.overlapMerges) ? cleanup.overlapMerges.length : 0
+      const removed = Array.isArray(cleanup.autoRemoved)
+        ? cleanup.autoRemoved.reduce((sum, item) => sum + (Array.isArray(item.indices) ? item.indices.length : 1), 0)
+        : 0
+      const speakers = Array.isArray(cleanup.speakerChanges) ? cleanup.speakerChanges.length : 0
       return [
         `project: ${projectDir}`,
         `fragments: ${fragments.length}`,
         `model: ${asr.model} (${asr.device})`,
         `duration: ${secondsToClock(duration)}`,
         `chars: ${chars}`,
+        `cleanup: ${merged} overlap fragment(s) merged, ${removed} hallucination fragment(s) removed, ${speakers} speaker candidate(s)`,
         `asr.json: ${asrPath}`,
       ].join('\n')
     }, { projectDir })

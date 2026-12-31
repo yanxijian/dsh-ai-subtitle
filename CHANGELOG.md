@@ -6,6 +6,46 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+### Added
+
+- Conservative post-ASR cleanup: rollback-only overlap merging, short
+  non-speech/hallucination cleanup, and advisory speaker-change candidates.
+  Cleanup details are stored in `asr.json.diagnostics.cleanup`; the
+  transcription tool exposes `autoCleanup`, `strongIsolation` and
+  `speakerCheck` switches.
+- Recognition audit now selects suspicious spans across the whole program by
+  estimated missing-caption seconds instead of taking the first N entries, and
+  collapses overlapping candidates from the same audio region. `maxSuspects`
+  is configurable up to 60; an explicit increase also refreshes an existing
+  smaller audit.
+- Overview generation can reuse a previous overview as candidate spellings
+  while re-checking the current transcript. Proofreading adds a full-program
+  proper-name quick reference with an explicit no-insertion rule.
+- Tests for overlap merging, hallucination rules, speaker-change screening,
+  audit selection/application, cue splitting, overview and prompt assembly.
+
+### Changed
+
+- Audit application now resolves overlapping suggestions by confidence and
+  time, skips conflicting edits in both batch and single-item panel flows,
+  is idempotent, trims captions quoted from neighbours, and absorbs
+  time-overlapping near-duplicate fragments.
+- Long-cue splitting prefers punctuation clauses and word boundaries, keeps
+  leading punctuation, avoids punctuation-only cues, and no longer forces
+  character-level cuts inside Latin tokens or numbers at high split counts.
+- Quality hints now include adjacent-caption tail overlap and high-confidence
+  speaker-change candidates, scoped to the cue that actually covers the
+  reported fragment(s).
+
+### Fixed
+
+- Speaker-change analysis is advisory: a failure now logs a warning instead of
+  failing the whole transcription, and can be disabled independently.
+- Recomputing audit suspects for a transcript with cleanup spans keeps those
+  spans excluded from uncovered-speech checks.
+- The panel reports skipped or empty audit applications instead of claiming
+  success.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

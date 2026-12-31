@@ -206,6 +206,34 @@ export async function completeText(ctx, route, request = {}) {
   }
 }
 
+/**
+ * Glossary terms that are relevant to this program but did not literally match
+ * the current batch.  Proofreading gets them as a quick reference so a name
+ * that was misheard into an ordinary word (for example a character name in a
+ * self-introduction) can still be recognised.  They are advisory only: the
+ * prompt explicitly forbids inserting words the batch did not say.
+ */
+export function glossaryReferenceTerms(glossary, fragments, hints, overview, matched = []) {
+  const terms = Array.isArray(glossary && glossary.terms) ? glossary.terms : []
+  const transcript = (Array.isArray(fragments) ? fragments : []).map((item) => String(item && item.text || '')).join('\n')
+  const context = [
+    ...(hints && Array.isArray(hints.tags) ? hints.tags : []),
+    String((hints && hints.note) || ''),
+    overviewPromptLines(overview).join('\n'),
+  ].join('\n')
+  const matchedKeys = new Set((Array.isArray(matched) ? matched : []).map((term) => term && term.jp).filter(Boolean))
+  const seen = new Set()
+  const out = []
+  for (const term of terms) {
+    if (!term || !term.jp || !term.zh || matchedKeys.has(term.jp) || seen.has(term.jp)) continue
+    if (!transcript.includes(term.jp) && !context.includes(term.jp) && !context.includes(term.zh)) continue
+    seen.add(term.jp)
+    out.push(term)
+    if (out.length >= 80) break
+  }
+  return out
+}
+
 /** The prompt for one batch: whole-program overview, glossary, feedback, and the lines to translate. */
 export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedback, hints, mode = 'translate', overview = loadFreshOverview(projectDir)) {
   const context = hints || loadHints(projectDir)
@@ -243,6 +271,13 @@ export function buildPrompt(projectDir, batch, fragments, cues, glossary, feedba
       lines.push('- 校对前已通读全片。请用上面的人物、作品、专名和内容梗概，回头校正本批中明显被听错的同音字、人名、作品名和固定说法；核对同一人物、昵称、专名的写法是否统一。')
       lines.push('- 这里不会提供猜测性的改写清单；任何日文订正都必须由本批原文和全片上下文支持。摘要不是台词，与本批文本不一致时以本批原文和上下文共同判断，绝不要凭摘要补出原音频没有说的内容。')
     }
+    const referenceTerms = glossaryReferenceTerms(glossary, fragments, context, overview, terms)
+    if (referenceTerms.length > 0) {
+      lines.push('', '全片专名速查（来自术语表；只用于识别本批可能被听错的人名、作品名和固定说法，不是要求把未出现的词塞进本批）：')
+      for (const term of referenceTerms) lines.push(`- ${term.jp} → ${term.zh}`)
+      lines.push('如果本批的某个词读音或字形像上面某个专名，却被写成了语义突兀的普通词（尤其在人名、自我介绍、角色台词、选项或活动通知里），请结合上下文核对并校正；上下文不支持就保留原文。绝不能为了套用速查表而改写通顺的普通句，或添加原音频没有说的内容。')
+    }
+    lines.push('- 引用全片人物、角色名和固定说法时，以全片梗概、术语表与专名速查为准；原文写法与这些表对不上但读音、语境明显指向同一专名时，优先校正为该专名，而不是另造一个普通词。')
   }
   lines.push('', '待翻译：', block)
   const rowCount = block.split(/\r?\n/).filter((line) => /^\d/.test(line)).length
@@ -271,6 +306,11 @@ export async function summarizeProject(ctx, projectDir, options = {}) {
   const transcript = overviewTranscript(projectDir)
   const glossary = loadGlossary(options.glossary || glossaryPath(projectDir))
   const hints = loadHints(projectDir)
+  // A previous overview is valuable context when the transcript changed only
+  // slightly (audit fixes, cleanup, a re-transcription).  It is passed as a
+  // candidate spelling list, never as truth: every name still has to be
+  // supported by the current transcript.
+  const previous = loadOverview(projectDir)
   const route = options.route || (await resolveRoute(ctx, { ...options, projectDir }))
   const chunks = splitTranscript(transcript.segments)
   const progress = (pct, message) => {
@@ -284,11 +324,11 @@ export async function summarizeProject(ctx, projectDir, options = {}) {
       if (options.signal && options.signal.aborted) throw new Error('已取消')
       const message = `通读全片：第 ${index + 1}/${chunks.length} 段`
       progress(10 + 55 * (index / chunks.length), message)
-      const prompt = buildChunkNotesPrompt(chunks[index], index, chunks.length, { hints, glossary })
+      const prompt = buildChunkNotesPrompt(chunks[index], index, chunks.length, { hints, glossary, previous })
       const text = await completeText(ctx, route, {
         system: CHUNK_SYSTEM_PROMPT,
         prompt,
-        maxTokens: 1800,
+        maxTokens: 2400,
         signal: options.signal,
       })
       notes.push({ from: chunks[index].from, to: chunks[index].to, notes: text })
@@ -296,13 +336,13 @@ export async function summarizeProject(ctx, projectDir, options = {}) {
   }
 
   const prompt = chunks.length > 1
-    ? buildOverviewSynthesisPrompt(notes, transcript, { hints, glossary })
-    : buildOverviewPrompt(transcript, { hints, glossary })
+    ? buildOverviewSynthesisPrompt(notes, transcript, { hints, glossary, previous })
+    : buildOverviewPrompt(transcript, { hints, glossary, previous })
   progress(72, '通读全片：整理内容摘要与人物专名…')
   let raw = await completeText(ctx, route, {
     system: OVERVIEW_SYSTEM_PROMPT,
     prompt,
-    maxTokens: 6000,
+    maxTokens: 8000,
     signal: options.signal,
   })
   let parsed
@@ -314,13 +354,13 @@ export async function summarizeProject(ctx, projectDir, options = {}) {
     raw = await completeText(ctx, route, {
       system: OVERVIEW_SYSTEM_PROMPT,
       prompt: `${prompt}\n\n上一次回复无法解析（${reason}）。请直接返回一个修复后的合法 JSON 对象，不要解释、不要 Markdown：\n${String(raw || '').slice(0, 5000)}`,
-      maxTokens: 6000,
+      maxTokens: 8000,
       signal: options.signal,
     })
     parsed = parseOverviewReply(raw)
   }
 
-  const existing = loadOverview(projectDir)
+  const existing = previous
   const now = new Date().toISOString()
   const overview = {
     version: OVERVIEW_VERSION,

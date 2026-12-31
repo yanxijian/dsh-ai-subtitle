@@ -22,14 +22,55 @@ const PROMPT = [
   '中文：{zh}',
 ].join('\n')
 
-/** Rows worth a model pass: long text or a long on-screen time. */
-export function needsResplit(cue, duration) {
-  if (!cue || cue.skip) return false
-  return String(cue.zh || '').length > MAX_ZH || duration > MAX_SECONDS
+/** Pick the strongest speaker-change candidate that a cue actually covers. */
+export function speakerHintFor(cue, span, speakerChanges, minScore = 0.85) {
+  let best = null
+  if (!Array.isArray(speakerChanges) || !cue || cue.skip) return null
+  for (const change of speakerChanges) {
+    const score = Number(change && change.score)
+    const at = Number(change && change.changeAt)
+    if (!Number.isFinite(score) || score < minScore || !Number.isFinite(at)) continue
+    if (at < span.start - 0.05 || at > span.end + 0.05) continue
+    if (change.scope === 'boundary') {
+      if (!(Number(cue.from) <= Number(change.from) && Number(cue.to) >= Number(change.to))) continue
+    } else if (Number(change.from) && (Number(cue.from) > Number(change.from) || Number(cue.to) < Number(change.from))) {
+      continue
+    }
+    if (!best || score > best.score) best = { ...change, score }
+  }
+  return best
 }
 
-export function buildResplitPrompt(cue) {
-  return PROMPT.replace('{jp}', String(cue.jp || '')).replace('{zh}', String(cue.zh || ''))
+/** Rows worth a model pass: long text or a long on-screen time. */
+export function needsResplit(cue, duration, speakerHint = null) {
+  if (!cue || cue.skip) return false
+  return String(cue.zh || '').length > MAX_ZH
+    || duration > MAX_SECONDS
+    || Boolean(speakerHint && duration >= 2.0)
+}
+
+export function buildResplitPrompt(cue, speakerHint = null, span = null) {
+  const prompt = PROMPT.replace('{jp}', String(cue.jp || '')).replace('{zh}', String(cue.zh || ''))
+  if (!speakerHint) return prompt
+  const kind = speakerHint.scope === 'boundary' ? '相邻片段边界' : '片段内'
+  const changeAt = Number(speakerHint.changeAt)
+  let location = `约 ${changeAt.toFixed(2)} 秒处`
+  if (span && Number.isFinite(Number(span.start)) && Number.isFinite(Number(span.end))) {
+    const start = Number(span.start)
+    const end = Number(span.end)
+    const offset = changeAt - start
+    const percent = end > start ? Math.max(0, Math.min(100, Math.round(((changeAt - start) / (end - start)) * 100))) : null
+    location = `本条约 ${start.toFixed(2)}–${end.toFixed(2)} 秒；约 ${changeAt.toFixed(2)} 秒处（相对本条 ${offset >= 0 ? '+' : ''}${offset.toFixed(2)} 秒${percent === null ? '' : `，约 ${percent}% 位置`}）`
+  }
+  const boundary = speakerHint.scope === 'boundary' && speakerHint.from != null && speakerHint.to != null
+    ? `该候选对应片段 ${speakerHint.from} 与 ${speakerHint.to} 的衔接处。`
+    : ''
+  return [
+    prompt,
+    '',
+    `音频分析提示：${location}疑似有说话人变化（${kind}，评分 ${Number(speakerHint.score).toFixed(2)}）。${boundary}`,
+    '如果这表明是两个人各说了一段，请优先在换人处断开；不要仅为满足提示而强行拆分。',
+  ].join('\n')
 }
 
 /** Parse "1|jp|zh" lines; returns [] when the reply is unusable. */
@@ -87,7 +128,7 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
   }
   const score = (cue) => {
     const span = durationOf(cue)
-    return needsResplit(cue, span.end - span.start)
+    return needsResplit(cue, span.end - span.start, speakerHintFor(cue, span, options.speakerChanges, options.speakerMinScore))
   }
   const total = cues.filter(score).length
   const out = []
@@ -103,10 +144,12 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
     }
     examined += 1
     options.onProgress?.(examined, total)
+    const span = durationOf(cue)
+    const speakerHint = speakerHintFor(cue, span, options.speakerChanges, options.speakerMinScore)
     let raw
     try {
       raw = await completeText(ctx, options.route || { provider: options.provider, model: options.model }, {
-        prompt: buildResplitPrompt(cue),
+        prompt: buildResplitPrompt(cue, speakerHint, span),
         signal: options.signal,
         maxTokens: 2048,
       })
@@ -124,7 +167,6 @@ export async function resplitAll(ctx, cues, fragments, options = {}) {
       out.push(cue)
       continue
     }
-    const span = durationOf(cue)
     const pieces = (() => {
       const weights = rows.map((row) => Math.max(1, row.jp.replace(/\s+/g, '').length))
       const sum = weights.reduce((value, item) => value + item, 0)

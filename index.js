@@ -131,6 +131,9 @@ export function apply(ctx, config = {}) {
       model: { type: 'string', description: 'Whisper model id or local path. Defaults to the configured model.' },
       language: { type: 'string', description: 'Source language hint. Defaults to "ja".' },
       device: { type: 'string', description: '"cuda" (default) or "cpu". Falls back to CPU automatically when CUDA fails.' },
+      autoCleanup: { type: 'boolean', description: 'Apply conservative rollback merging and short hallucination cleanup (default true). Set false to keep raw fragments.' },
+      strongIsolation: { type: 'boolean', description: 'Also apply the stricter C/D short-response cleanup rules when autoCleanup is on (default true). Set false to keep only the A/B rules.' },
+      speakerCheck: { type: 'boolean', description: 'Run advisory speaker-change screening and store candidates (default true).' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
@@ -141,6 +144,9 @@ export function apply(ctx, config = {}) {
         model: args.model,
         language: args.language,
         device: args.device,
+        autoCleanup: args.autoCleanup,
+        strongIsolation: args.strongIsolation,
+        speakerCheck: args.speakerCheck,
       })
       return `transcribe job started: ${job.id}\nproject: ${job.projectDir}\nPoll with subtitle_job { id: "${job.id}", waitSeconds: 60 }.`
     },
@@ -219,6 +225,7 @@ export function apply(ctx, config = {}) {
       refresh: { type: 'boolean', description: 'For overview: regenerate even when a saved whole-program overview already exists.' },
       apply: { type: 'boolean', description: 'For audit: apply replace/insert items from the review to raw asr.json (before cues exist).' },
       minConfidence: { type: 'string', description: 'For audit apply: minimum confidence to apply (high, medium or low; default high).' },
+      maxSuspects: { type: 'number', description: 'For audit: how many suspicious spans to re-listen and review (default 24, max 60). Selection is spread across the whole program by missing-text priority.' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args) {
@@ -241,17 +248,29 @@ export function apply(ctx, config = {}) {
 
       if (args.action === 'audit') {
         if (!existsSync(join(project, 'asr.json'))) throw new Error('项目里没有识别结果（asr.json）')
-        let audit = args.refresh ? null : loadAudit(project)
+        const existingAudit = loadAudit(project)
+        const maxSuspects = Math.max(1, Math.min(60, Number(args.maxSuspects) || (existingAudit && existingAudit.suspects.length) || 24))
+        let audit = args.refresh ? null : existingAudit
+        let forceAuditRefresh = Boolean(args.refresh)
+        if (audit && args.maxSuspects !== undefined) {
+          const available = Number(audit.stats && (audit.stats.available ?? audit.stats.total))
+          const allAvailableAudited = Number.isFinite(available) && audit.suspects.length >= available
+          if (audit.suspects.length < maxSuspects && !allAvailableAudited) {
+            audit = null
+            forceAuditRefresh = true
+          }
+        }
         if (!audit) {
           await baseRuntime.auditCandidates(project, {
             // args.model is the LLM route; the re-listen must use the ASR model.
             model: baseRuntime.modelName,
-            maxSuspects: 24,
+            maxSuspects,
           })
           audit = loadAudit(project)
+          forceAuditRefresh = true
         }
         if (!audit) throw new Error('识别复核没有生成 recognition-audit.json')
-        let review = args.refresh ? null : loadAuditReview(project)
+        let review = forceAuditRefresh ? null : loadAuditReview(project)
         let reviewResult = null
         if (!review) {
           reviewResult = await reviewAudit(modelContext(), project, {
@@ -280,6 +299,9 @@ export function apply(ctx, config = {}) {
           })
           for (const item of result.applied) markAuditDecision(project, item.id, 'accepted')
           lines.push(`applied: ${result.total} transcript fix(es)` + (result.applied.length ? ': ' + result.applied.map((item) => item.id).join(', ') : ''))
+          if (result.skipped && result.skipped.length) {
+            lines.push(`skipped: ${result.skipped.length} item(s): ` + result.skipped.map((item) => `${item.id} (${item.reason})`).join('; '))
+          }
         } else {
           lines.push('not applied (pass apply:true to modify raw asr.json)')
         }
@@ -340,8 +362,12 @@ export function apply(ctx, config = {}) {
             model: args.model,
             projectDir: project,
           })
+          const speakerChanges = asr.diagnostics && asr.diagnostics.cleanup
+            ? asr.diagnostics.cleanup.speakerChanges
+            : []
           const result = await resplitAll(modelContext(), cues, asr.fragments, {
             route,
+            speakerChanges: Array.isArray(speakerChanges) ? speakerChanges : [],
             signal: current.signal,
             onProgress: (done, total) => current.report(total ? (done / total) * 100 : 0, 'resplit', `第 ${done}/${total} 条`),
           })
