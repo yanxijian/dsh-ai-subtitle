@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01c'
+    const BUILD = 'ui-2027-01-01d'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -3805,6 +3805,35 @@ window.__ModuleLoader__.load({
       return h(Boundary, null, h(Studio))
     }
 
+    // The host's main panel is a fixed-height flex column that clips overflow.
+    // Give the global page its own scroll area so the footer actions stay
+    // reachable on short or scaled displays.
+    function StudioMainPage() {
+      if (!mountAllowed()) return h('div', { style: { padding: 16, color: '#c9910a', fontSize: 12 } }, '检测到面板在循环挂载，已暂停渲染以免卡死。请刷新页面；若反复出现请反馈。')
+      trace('mount:main')
+      return h(
+        Boundary,
+        null,
+        h(
+          'div',
+          {
+            style: {
+              height: '100%',
+              flex: '1 1 auto',
+              width: '100%',
+              minHeight: 0,
+              boxSizing: 'border-box',
+              overflowY: 'auto',
+              overflowX: 'hidden',
+              overscrollBehavior: 'contain',
+              scrollbarWidth: 'thin',
+            },
+          },
+          h(Studio),
+        ),
+      )
+    }
+
     function StudioPage() {
       if (!mountAllowed()) return h('div', { style: { padding: 12, color: '#c9910a', fontSize: 12 } }, '检测到面板在循环挂载，已暂停渲染以免卡死。请刷新页面；若反复出现请反馈。')
       trace('mount:sidebar')
@@ -3836,7 +3865,7 @@ window.__ModuleLoader__.load({
             }
           }
           // The global panel body and the left navigation row that opens it.
-          attempt('main panel', () => pageSlots.inject('main', () => pageSlots.register({ name: 'main', key: PANEL_ID }, SafeStudio)))
+          attempt('main panel', () => pageSlots.inject('main', () => pageSlots.register({ name: 'main', key: PANEL_ID }, StudioMainPage)))
           attempt('sidebar.panellist', () =>
             pageSlots.inject('sidebar.panellist', () =>
               pageSlots.register(
