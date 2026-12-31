@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01d'
+    const BUILD = 'ui-2027-01-01e'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -475,13 +475,11 @@ window.__ModuleLoader__.load({
             fontSize: 13,
           },
         },
-        h('div', { style: { fontSize: 18, fontWeight: 600, marginBottom: 4 } }, '字幕工作台'),
-        h('div', { style: { ...code, marginBottom: 14 } }, '日语视频 → 中日双语字幕 · 自带 ffmpeg / Python / Whisper 运行时 · ' + BUILD),
         h(StudioBody),
       )
     }
 
-    function StudioBody() {
+    function StudioBody({ showHeader = true } = {}) {
       const [status, setStatus] = useState(null)
       const [error, setError] = useState('')
       const [installDir, setInstallDir] = useState('')
@@ -2358,6 +2356,25 @@ window.__ModuleLoader__.load({
         { className: 'subs-scope', style: { color: tokens.text, fontSize: 13, userSelect: 'none', WebkitUserSelect: 'none' } },
         h('style', { dangerouslySetInnerHTML: { __html: STYLE_SHEET } }),
 
+        showHeader
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 14 } },
+              h(
+                'div',
+                { style: { minWidth: 0 } },
+                h('div', { style: { fontSize: 18, fontWeight: 600, marginBottom: 4 } }, '字幕工作台'),
+                h('div', { style: code }, '日语视频 → 中日双语字幕 · 自带 ffmpeg / Python / Whisper 运行时 · ' + BUILD),
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 0 } },
+                h(B, { style: medium, onClick: openLibrary }, '术语库'),
+                h(B, { style: medium, onClick: () => setHelpDialog(true) }, '使用说明'),
+              ),
+            )
+          : null,
+
         h(
           'div',
           { style: { ...card } },
@@ -2668,13 +2685,7 @@ window.__ModuleLoader__.load({
               ),
         ),
 
-        h(
-          'div',
-          { key: 'footer', style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' } },
-          h(B, { style: medium, onClick: openLibrary }, '术语库'),
-          h(B, { style: medium, onClick: () => setHelpDialog(true) }, '使用说明'),
-          h('span', { style: { ...code, fontSize: 11 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
-        ),
+        h('div', { key: 'footer', style: { marginTop: 14, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } }, '首次使用先安装运行时；翻译用 DSH 已配置的模型'),
 
         detail
           ? h(Modal, {
@@ -3289,7 +3300,7 @@ window.__ModuleLoader__.load({
                         ),
                       ),
                     )
-                  : h('div', { key: 'sets-empty', style: { ...code, opacity: 0.7 } }, '还没有术语库套；点面板底部的「术语库」新建'),
+                      : h('div', { key: 'sets-empty', style: { ...code, opacity: 0.7 } }, '还没有术语库套；点页头的「术语库」新建'),
                 h('div', { key: 'sets-tip', style: { ...code, opacity: 0.7, marginTop: 4 } }, '默认套自动生效；其他套按项目勾选；项目自己的术语优先'),
                 h('div', { key: 'hint-h3', style: { ...sectionTitle, marginTop: 16 } }, '背景模板（' + selectedPresets.length + ' 个）'),
                 selectedPresets.length > 0
@@ -3806,8 +3817,8 @@ window.__ModuleLoader__.load({
     }
 
     // The host's main panel is a fixed-height flex column that clips overflow.
-    // Give the global page its own scroll area so the footer actions stay
-    // reachable on short or scaled displays.
+    // Give the global page its own scroll area so the header actions and
+    // project list stay reachable on short or scaled displays.
     function StudioMainPage() {
       if (!mountAllowed()) return h('div', { style: { padding: 16, color: '#c9910a', fontSize: 12 } }, '检测到面板在循环挂载，已暂停渲染以免卡死。请刷新页面；若反复出现请反馈。')
       trace('mount:main')
@@ -3837,7 +3848,7 @@ window.__ModuleLoader__.load({
     function StudioPage() {
       if (!mountAllowed()) return h('div', { style: { padding: 12, color: '#c9910a', fontSize: 12 } }, '检测到面板在循环挂载，已暂停渲染以免卡死。请刷新页面；若反复出现请反馈。')
       trace('mount:sidebar')
-      return h(Boundary, null, h('div', { style: { padding: 12, height: '100%', overflow: 'auto' } }, h(StudioBody)))
+      return h(Boundary, null, h('div', { style: { padding: 12, height: '100%', overflow: 'auto' } }, h(StudioBody, { showHeader: false })))
     }
 
     /** Left navigation glyph; the host passes size 18 expanded / 16 collapsed. */
