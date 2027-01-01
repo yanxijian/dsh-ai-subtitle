@@ -60,6 +60,9 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- Audition no longer reflows the caption/audit lists while a clip is loading:
+  every `▶ 试听` label keeps its width, only the clicked button is temporarily
+  disabled, and the loading state lives in the fixed bottom player.
 - The `/project/audio` delete route imported and now calls its `removeProjectAudio` helper instead of raising a ReferenceError.
 - Panel, modal and sidebar scrollbars now derive their thumb colour from the
   current DSH text colour with a neutral fallback, use a transparent track and

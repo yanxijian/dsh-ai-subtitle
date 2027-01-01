@@ -73,4 +73,12 @@ describe('cue editor wire contract', () => {
     assert.match(source, /toggleClipRate/)
     assert.match(source, /toggleClipLoop/)
   })
+
+  it('keeps audition buttons fixed-size while a clip loads in the shared player', () => {
+    assert.doesNotMatch(source, /clipLoading\s*\?/)
+    assert.doesNotMatch(source, /setClipLoading/)
+    assert.match(source, /const clipIsLoading = \(start, end\) => Boolean\(detail && clipPlayer && !clipPlayer\.url/)
+    assert.match(source, /正在准备试听片段…/)
+    assert.match(source, /disabled: clipIsLoading\(/)
+  })
 })

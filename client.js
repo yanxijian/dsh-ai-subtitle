@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-02d'
+    const BUILD = 'ui-2027-01-02e'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
       const total = Math.max(0, Number(value) || 0)
       return String(Math.floor(total / 60)).padStart(2, '0') + ':' + (total % 60).toFixed(2).padStart(5, '0')
     }
+    const clipKeyFor = (dir, start, end) => String(dir || '') + '|' + Number(start).toFixed(3) + '|' + Number(end).toFixed(3) + '|0.8'
 
     const MOUNT_GUARD = { start: 0, count: 0 }
     /** Stop rendering when the panel is remounted in a loop, which freezes the page. */
@@ -532,7 +533,6 @@ window.__ModuleLoader__.load({
       const [translateNotice, setTranslateNotice] = useState('')
       const [translateError, setTranslateError] = useState('')
       const [clipPlayer, setClipPlayer] = useState(null)
-      const [clipLoading, setClipLoading] = useState(false)
       const [writeNotice, setWriteNotice] = useState('')
       const [hints, setHints] = useState({ tags: [], note: '' })
       const [tagDraft, setTagDraft] = useState('')
@@ -611,6 +611,7 @@ window.__ModuleLoader__.load({
       const lastProjects = useRef('')
       const clipAudioRef = useRef(null)
       const clipCacheRef = useRef(new Map())
+      const clipRequestRef = useRef(0)
 
       const projectStillCurrent = (token, dir) =>
         token === projectEpoch.current && activeProjectDir.current === dir
@@ -647,11 +648,11 @@ window.__ModuleLoader__.load({
       }
 
       const clearClipCache = () => {
+        clipRequestRef.current += 1
         if (clipAudioRef.current) clipAudioRef.current.pause()
         for (const url of clipCacheRef.current.values()) URL.revokeObjectURL(url)
         clipCacheRef.current.clear()
         setClipPlayer(null)
-        setClipLoading(false)
       }
 
       const closeProject = () => {
@@ -1750,6 +1751,7 @@ window.__ModuleLoader__.load({
       }
 
       const stopClip = () => {
+        clipRequestRef.current += 1
         if (clipAudioRef.current) clipAudioRef.current.pause()
         setClipPlayer(null)
       }
@@ -1765,44 +1767,49 @@ window.__ModuleLoader__.load({
         const dir = detail.dir
         const token = projectEpoch.current
         const pad = 0.8
-        const key = dir + '|' + s.toFixed(3) + '|' + e.toFixed(3) + '|' + pad
+        const key = clipKeyFor(dir, s, e)
+        const request = clipRequestRef.current + 1
+        clipRequestRef.current = request
+        const base = {
+          key,
+          label: label || '',
+          rate: clipPlayer && clipPlayer.key === key ? clipPlayer.rate : 1,
+          loop: clipPlayer && clipPlayer.key === key ? Boolean(clipPlayer.loop) : false,
+        }
+        if (clipAudioRef.current) clipAudioRef.current.pause()
         let url = clipCacheRef.current.get(key)
-        if (!url) {
-          setClipLoading(true)
-          setNotice('正在准备试听片段…')
-          try {
-            const query = new URLSearchParams({ dir, start: String(s), end: String(e), pad: String(pad) })
-            const response = await fetch(API + '/audio/clip?' + query.toString(), { cache: 'no-store' })
-            if (!response.ok) {
-              let message = ''
-              try {
-                const info = await response.json()
-                if (info && info.error) message = String(info.error)
-              } catch { /* non-JSON error body */ }
-              if (!message) message = 'HTTP ' + response.status
-              throw new Error(message)
-            }
-            const blob = await response.blob()
-            if (!projectStillCurrent(token, dir)) return
-            url = URL.createObjectURL(blob)
-            clipCacheRef.current.set(key, url)
-          } catch (error) {
-            if (projectStillCurrent(token, dir)) setNotice('试听失败：' + String(error && error.message ? error.message : error))
-            return
-          } finally {
-            if (projectStillCurrent(token, dir)) setClipLoading(false)
+        if (url) {
+          setClipPlayer({ ...base, url, nonce: Date.now() })
+          return
+        }
+        // Show a fixed loading bar immediately; list buttons keep their width
+        // and label so nothing below the clicked row reflows while loading.
+        setClipPlayer({ ...base, url: null, nonce: Date.now() })
+        try {
+          const query = new URLSearchParams({ dir, start: String(s), end: String(e), pad: String(pad) })
+          const response = await fetch(API + '/audio/clip?' + query.toString(), { cache: 'no-store' })
+          if (!response.ok) {
+            let message = ''
+            try {
+              const info = await response.json()
+              if (info && info.error) message = String(info.error)
+            } catch { /* non-JSON error body */ }
+            if (!message) message = 'HTTP ' + response.status
+            throw new Error(message)
           }
+          const blob = await response.blob()
+          if (request !== clipRequestRef.current || !projectStillCurrent(token, dir)) return
+          url = URL.createObjectURL(blob)
+          clipCacheRef.current.set(key, url)
+        } catch (error) {
+          if (request === clipRequestRef.current && projectStillCurrent(token, dir)) {
+            setNotice('试听失败：' + String(error && error.message ? error.message : error))
+            setClipPlayer(null)
+          }
+          return
         }
         if (!projectStillCurrent(token, dir)) return
-        if (clipAudioRef.current) clipAudioRef.current.pause()
-        setClipPlayer((previous) => ({
-          key,
-          url,
-          label: label || '',
-          rate: previous && previous.key === key ? previous.rate : 1,
-          loop: previous && previous.key === key ? Boolean(previous.loop) : false,
-          nonce: Date.now(),
-        }))
+        setClipPlayer({ ...base, url, nonce: Date.now() })
       }
 
       const toggleClipRate = () => {
@@ -1825,7 +1832,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         const audio = clipAudioRef.current
-        if (!audio || !clipPlayer) return
+        if (!audio || !clipPlayer || !clipPlayer.url) return
         audio.playbackRate = clipPlayer.rate || 1
         audio.loop = Boolean(clipPlayer.loop)
         audio.currentTime = 0
@@ -2494,6 +2501,7 @@ window.__ModuleLoader__.load({
         ? audit.review.items.filter((item) => item.action !== 'keep' && item.decision !== 'accepted' && item.decision !== 'ignored')
         : []
       const auditPending = auditItems.length
+      const clipIsLoading = (start, end) => Boolean(detail && clipPlayer && !clipPlayer.url && clipPlayer.key === clipKeyFor(detail.dir, start, end))
 
       return h(
         'div',
@@ -2543,19 +2551,25 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 } },
-                h('div', { style: { flex: 1, minWidth: 0, fontSize: 11, color: tokens.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '试听：' + (clipPlayer.label || '原声片段')),
-                h(B, { style: small, onClick: toggleClipRate, title: '切换试听速度' }, clipPlayer.rate === 1 ? '速度 1×' : '速度 0.75×'),
-                h(B, { style: clipPlayer.loop ? { ...small, color: tokens.accent, borderColor: tokens.accent } : small, onClick: toggleClipLoop, title: '循环播放当前片段' }, clipPlayer.loop ? '循环中' : '循环'),
+                h('div', { style: { flex: 1, minWidth: 0, fontSize: 11, color: tokens.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '试听：' + (clipPlayer.label || '原声片段') + (clipPlayer.url ? '' : ' · 正在加载…')),
+                clipPlayer.url
+                  ? h(B, { style: small, onClick: toggleClipRate, title: '切换试听速度' }, clipPlayer.rate === 1 ? '速度 1×' : '速度 0.75×')
+                  : null,
+                clipPlayer.url
+                  ? h(B, { style: clipPlayer.loop ? { ...small, color: tokens.accent, borderColor: tokens.accent } : small, onClick: toggleClipLoop, title: '循环播放当前片段' }, clipPlayer.loop ? '循环中' : '循环')
+                  : null,
                 h(B, { style: small, onClick: stopClip, title: '关闭试听播放器' }, '关闭'),
               ),
-              h('audio', {
-                ref: clipAudioRef,
-                src: clipPlayer.url,
-                controls: true,
-                preload: 'auto',
-                style: { width: '100%', height: 32, display: 'block' },
-                onError: () => setNotice('试听音频播放失败'),
-              }),
+              clipPlayer.url
+                ? h('audio', {
+                    ref: clipAudioRef,
+                    src: clipPlayer.url,
+                    controls: true,
+                    preload: 'auto',
+                    style: { width: '100%', height: 32, display: 'block' },
+                    onError: () => setNotice('试听音频播放失败'),
+                  })
+                : h('div', { style: { fontSize: 12, color: tokens.muted, padding: '2px 0 4px' } }, '正在准备试听片段…'),
             )
           : null,
 
@@ -3198,10 +3212,10 @@ window.__ModuleLoader__.load({
                                     B,
                                     {
                                       style: small,
-                                      disabled: clipLoading,
+                                      disabled: clipIsLoading(suspect.start, suspect.end),
                                       onClick: () => playClip(suspect.start, suspect.end, '复核 ' + item.id + ' · ' + clipTime(suspect.start) + '–' + clipTime(suspect.end)),
                                     },
-                                    clipLoading ? '加载中…' : '▶ 试听',
+                                    '▶ 试听',
                                   )
                                 : null,
                             ),
@@ -3283,9 +3297,9 @@ window.__ModuleLoader__.load({
                             { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 } },
                             h(B, {
                               style: small,
-                              disabled: clipLoading,
+                              disabled: clipIsLoading(cue.start, cue.end),
                               onClick: () => playClip(cue.start, cue.end, '字幕 #' + (index + 1) + ' · ' + clipTime(cue.start) + '–' + clipTime(cue.end)),
-                            }, clipLoading ? '加载中…' : '▶ 试听'),
+                            }, '▶ 试听'),
                             h(B, { style: small, onClick: () => nudgeTime(index, 'start', -0.1) }, '起点 −0.1'),
                             h(B, { style: small, onClick: () => nudgeTime(index, 'start', 0.1) }, '起点 +0.1'),
                             h(B, { style: small, onClick: () => nudgeTime(index, 'end', -0.1) }, '终点 −0.1'),
@@ -3315,9 +3329,9 @@ window.__ModuleLoader__.load({
                               h('div', { style: { ...code, flex: 1 } }, row.start + 's → ' + row.end + 's'),
                               h(B, {
                                 style: small,
-                                disabled: clipLoading,
+                                disabled: clipIsLoading(row.start, row.end),
                                 onClick: () => playClip(row.start, row.end, '字幕 #' + (index + 1) + ' · ' + clipTime(row.start) + '–' + clipTime(row.end)),
-                              }, clipLoading ? '加载中…' : '▶ 试听'),
+                              }, '▶ 试听'),
                             ),
                             h('div', { style: { userSelect: 'text', WebkitUserSelect: 'text' } }, row.jp),
                             h('div', { style: { color: tokens.muted, userSelect: 'text', WebkitUserSelect: 'text' } }, row.zh),
