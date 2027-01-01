@@ -62,4 +62,15 @@ describe('cue editor wire contract', () => {
     assert.match(source, /\.subs-scroll::-webkit-scrollbar-thumb/)
     assert.match(source, /className: 'subs-scroll'/)
   })
+
+  it('adds clip audition controls and a shared original-audio player', () => {
+    assert.match(source, /const \[clipPlayer, setClipPlayer\] = useState\(null\)/)
+    assert.match(source, /const playClip = async \(start, end, label\) => \{/)
+    assert.match(source, /\/audio\/clip\?/)
+    assert.match(source, /'▶ 试听'/)
+    assert.match(source, /key: 'clip-player'/)
+    assert.match(source, /controls: true/)
+    assert.match(source, /toggleClipRate/)
+    assert.match(source, /toggleClipLoop/)
+  })
 })

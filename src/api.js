@@ -12,6 +12,8 @@ import { rejectRequest } from './admission.js'
 import { makeRoom } from './export-name.js'
 import { recentMedia, rememberMedia } from './recent.js'
 import { chooseSources, sourcesFromState } from './sources.js'
+import { projectAudioPath, removeProjectAudio } from './audio.js'
+import { extractProjectClip } from './clips.js'
 import { applyBatch, batchState, loadProject, nextBatch, planBatches, renderBatch, reviewStatus } from './review.js'
 import { resolveRoute, saveRoute, summarizeProject, translateBatch, translateRemaining } from './llm.js'
 import { loadOverview, overviewState } from './overview.js'
@@ -38,6 +40,43 @@ function send(res, value, status = 200) {
   res.end(body)
 }
 
+function sendAudio(res, buffer, rangeHeader) {
+  const total = buffer.length
+  const headers = {
+    'content-type': 'audio/wav',
+    'accept-ranges': 'bytes',
+    'cache-control': 'no-store',
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader || '').trim())
+  if (match && (match[1] || match[2])) {
+    let start
+    let end
+    if (match[1] === '') {
+      const suffix = Number(match[2])
+      start = Math.max(0, total - suffix)
+      end = total - 1
+    } else {
+      start = Number(match[1])
+      end = match[2] === '' ? total - 1 : Math.min(total - 1, Number(match[2]))
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+      res.writeHead(416, { ...headers, 'content-range': `bytes */${total}` })
+      res.end()
+      return
+    }
+    const part = buffer.subarray(start, end + 1)
+    res.writeHead(206, {
+      ...headers,
+      'content-range': `bytes ${start}-${end}/${total}`,
+      'content-length': part.length,
+    })
+    res.end(part)
+    return
+  }
+  res.writeHead(200, { ...headers, 'content-length': total })
+  res.end(buffer)
+}
+
 function readBody(request) {
   return new Promise((resolveBody) => {
     let data = ''
@@ -62,6 +101,23 @@ function readJsonFile(path) {
   } catch {
     return undefined
   }
+}
+
+/** Source media recorded at transcription time, used when audio.wav was removed. */
+function projectMediaInfo(projectDir) {
+  let mediaPath = null
+  let duration = NaN
+  for (const name of ['meta.json', 'source.json']) {
+    const info = readJsonFile(join(projectDir, name)) || {}
+    if (!mediaPath && typeof info.media === 'string' && info.media.trim()) {
+      const media = info.media.trim()
+      const resolved = isAbsolute(media) ? media : resolve(projectDir, media)
+      if (existsSync(resolved)) mediaPath = resolved
+    }
+    const value = Number(info.duration)
+    if (!Number.isFinite(duration) && Number.isFinite(value) && value > 0) duration = value
+  }
+  return { mediaPath, duration }
 }
 
 /**
@@ -823,6 +879,35 @@ export function registerApi(ctx, runtimeFor, modelContext, connectionFor) {
             speakerSidecar,
           },
         ))
+      }
+
+      if (method === 'GET' && path === '/audio/clip') {
+        const dir = url.searchParams.get('dir')
+        const startRaw = url.searchParams.get('start')
+        const endRaw = url.searchParams.get('end')
+        if (!dir) return send(response, { error: 'dir is required' }, 400)
+        if (!inside(dir)) return send(response, { error: 'outside the project root' }, 400)
+        if (startRaw === null || endRaw === null || startRaw === '' || endRaw === '') {
+          return send(response, { error: 'start and end are required' }, 400)
+        }
+        const project = resolve(dir)
+        const media = projectMediaInfo(project)
+        const padRaw = url.searchParams.get('pad')
+        try {
+          const clip = await extractProjectClip({
+            audioPath: projectAudioPath(project),
+            mediaPath: media.mediaPath,
+            ffmpegPath: runtime && runtime.L ? runtime.L.ffmpeg : null,
+            duration: media.duration,
+            start: Number(startRaw),
+            end: Number(endRaw),
+            pad: padRaw === null || padRaw === '' ? undefined : Number(padRaw),
+          })
+          sendAudio(response, clip.buffer, request.headers && request.headers.range)
+          return
+        } catch (error) {
+          return send(response, { error: String(error && error.message ? error.message : error) }, Number(error && error.status) || 400)
+        }
       }
 
       if (method === 'GET' && path === '/speakers') {

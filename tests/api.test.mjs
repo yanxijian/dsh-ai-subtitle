@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import { registerApi } from '../src/api.js'
 import { getJob } from '../src/jobs.js'
+import { buildWavHeader, parseWav } from '../src/clips.js'
 import { fakeModel, fragmentsFor, projectFixture } from './helpers.mjs'
 
 /** Wire the real route handler to tiny in-memory request/response objects. */
@@ -17,22 +18,26 @@ function apiHarness({ runtimeRoot, projectRoot, modelContext }) {
     () => modelContext,
     () => undefined,
   )
-  return async (method, path, body) => {
+  return async (method, path, body, extraHeaders = {}) => {
     const request = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
     request.method = method
     request.url = '/dsh-ai-subtitle/api' + path
-    request.headers = { host: '127.0.0.1:9' }
+    request.headers = { host: '127.0.0.1:9', ...extraHeaders }
     let timer
     try {
       return await Promise.race([
         new Promise((resolve, reject) => {
           const response = {
-            writeHead(status) { this.status = status },
+            writeHead(status, headers) {
+              this.status = status
+              this.headers = headers || {}
+            },
             end(content) {
-              const text = String(content || '')
+              const raw = Buffer.isBuffer(content) ? content : Buffer.from(String(content || ''), 'utf8')
+              const text = raw.toString('utf8')
               let parsed
               try { parsed = JSON.parse(text) } catch { parsed = null }
-              resolve({ status: this.status, body: parsed, text })
+              resolve({ status: this.status, body: parsed, text, raw, headers: this.headers || {} })
             },
           }
           Promise.resolve(handler(request, response)).catch(reject)
@@ -137,6 +142,64 @@ describe('subtitle panel routes', () => {
       const saved = JSON.parse(readFileSync(join(fixture.dir, 'cues.json'), 'utf8'))
       assert.equal(saved.length, 1)
       assert.equal(saved[0].jp, jp)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+})
+
+function makeWav(seconds = 4, sampleRate = 16000) {
+  const frames = Math.round(seconds * sampleRate)
+  const samples = Buffer.alloc(frames * 2)
+  for (let index = 0; index < frames; index += 1) {
+    samples.writeInt16LE(Math.round(Math.sin(index / 20) * 3000), index * 2)
+  }
+  return Buffer.concat([buildWavHeader(samples.length, { channels: 1, sampleRate }), samples])
+}
+
+describe('audio clip audition', () => {
+  it('serves a padded WAV clip and supports byte ranges', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(4) })
+    try {
+      writeFileSync(join(fixture.dir, 'audio.wav'), makeWav(4))
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const base = '/audio/clip?dir=' + encodeURIComponent(fixture.dir)
+      const full = await call('GET', base + '&start=1&end=2&pad=0.5')
+      assert.equal(full.status, 200, full.text)
+      assert.equal(full.headers['content-type'], 'audio/wav')
+      assert.equal(full.headers['accept-ranges'], 'bytes')
+      assert.ok(Math.abs(parseWav(full.raw).duration - 2) < 0.02)
+
+      const ranged = await call('GET', base + '&start=1&end=2&pad=0', undefined, { range: 'bytes=0-43' })
+      assert.equal(ranged.status, 206, ranged.text)
+      assert.equal(ranged.raw.length, 44)
+      assert.match(ranged.headers['content-range'], /^bytes 0-43\/\d+$/)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('reports unavailable audio when both audio.wav and source media are gone', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const result = await call('GET', '/audio/clip?dir=' + encodeURIComponent(fixture.dir) + '&start=0&end=1')
+      assert.equal(result.status, 404, result.text)
+      assert.match(result.body.error, /音频已删除|原始视频/)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('can remove audio through the project audio route without a ReferenceError', async () => {
+    const fixture = projectFixture({ fragments: fragmentsFor(2) })
+    try {
+      writeFileSync(join(fixture.dir, 'audio.wav'), makeWav(1))
+      const call = apiHarness({ runtimeRoot: fixture.root, projectRoot: fixture.projects })
+      const result = await call('POST', '/project/audio', { dir: fixture.dir })
+      assert.equal(result.status, 200, result.text)
+      assert.equal(result.body.ok, true)
+      assert.equal(existsSync(join(fixture.dir, 'audio.wav')), false)
     } finally {
       fixture.cleanup()
     }

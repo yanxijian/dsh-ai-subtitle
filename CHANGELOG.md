@@ -8,6 +8,7 @@ the reasoning is the part that does not survive in the code.
 
 ### Added
 
+- Audio clip audition for human review: audit suggestions, subtitle editor rows and the preview list have a `▶ 试听` button that plays the corresponding original audio. `/audio/clip` slices the project's PCM16 `audio.wav` directly (with byte-range support and 0.8 s padding), or falls back to extracting a 16 kHz clip from the original media through runtime ffmpeg when the project audio was deleted. A shared player offers native controls, 0.75×/1× speed and looping.
 - The transcribe card now exposes the three post-transcription switches:
   automatic cleanup, strong isolation (extra removal of isolated short
   responses), and advisory speaker-change screening. All default to on and are
@@ -59,6 +60,7 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- The `/project/audio` delete route imported and now calls its `removeProjectAudio` helper instead of raising a ReferenceError.
 - Panel, modal and sidebar scrollbars now derive their thumb colour from the
   current DSH text colour with a neutral fallback, use a transparent track and
   a thin rounded thumb, instead of the browser's fixed grey scrollbar.
