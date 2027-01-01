@@ -6,6 +6,8 @@ the reasoning is the part that does not survive in the code.
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
 ### Added
 
 - Audio clip audition for human review: audit suggestions, subtitle editor rows and the preview list have a `▶ 试听` button that plays the corresponding original audio. `/audio/clip` slices the project's PCM16 `audio.wav` directly (with byte-range support and 0.8 s padding), or falls back to extracting a 16 kHz clip from the original media through runtime ffmpeg when the project audio was deleted. A shared player offers native controls, 0.75×/1× speed and looping.
@@ -471,7 +473,8 @@ it, not a diff.
   (`…\projects-old`).
 - Cancelling during the Python installer step did not interrupt it.
 
-[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/yanxijian/dsh-ai-subtitle/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.6.0
 [0.5.0]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.5.0
 [0.4.3]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.3
 [0.4.2]: https://github.com/yanxijian/dsh-ai-subtitle/releases/tag/v0.4.2
