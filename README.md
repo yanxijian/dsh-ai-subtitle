@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 - **仅 Windows**：ffmpeg 静态包与路径处理按 Windows 实现。
 - **段级时间戳**：transformers 5.x 与 kotoba-whisper 的 `return_timestamps="word"` 会抛出 `IndexError`，因此每条碎片只有起止时间，没有逐词时间。
 - **翻译依赖已配置的模型**：插件通过 DSH 的模型服务自动翻译，不需要另外配置 API key；模型不可用时仍可手动粘贴。
-- **自动清理只用文本与时间**：短促幻听规则不读取音频置信度。转写流程默认启用强隔离模式：在 A/B 规则（单条前后各至少 1.5s；连续应答组组后至少 2.0s）之外，还对前后各至少 3.0s 的孤立短应答、组后至少 3.0s 的连续短应答组执行 C/D 规则；其余仅列为可疑项。`subtitle_transcribe` 可用 `autoCleanup:false` 关闭回卷合并与幻听清理、保留原始转写，或用 `strongIsolation:false` 只关闭 C/D；Python worker 对应 `--no-auto-cleanup` / `--no-strong-isolation`。面板转写目前使用这些默认值，尚未提供开关；需要关闭时请用工具或 `/transcribe` 参数。
+- **自动清理只用文本与时间**：短促幻听规则不读取音频置信度。转写流程默认启用强隔离模式：在 A/B 规则（单条前后各至少 1.5s；连续应答组组后至少 2.0s）之外，还对前后各至少 3.0s 的孤立短应答、组后至少 3.0s 的连续短应答组执行 C/D 规则；其余仅列为可疑项。`subtitle_transcribe` 可用 `autoCleanup:false` 关闭回卷合并与幻听清理、保留原始转写，或用 `strongIsolation:false` 只关闭 C/D；Python worker 对应 `--no-auto-cleanup` / `--no-strong-isolation`。面板「转写」卡片的“转写后处理”提供这三个开关（自动清理、强隔离、说话人变化提示），默认与工具一致；需要谨慎时可关闭强隔离或全部清理。
 - **自动去重刻意保守**：只合并时间确实重叠、没有额外前导词、重叠足够长且中间没有其他碎片的一对一回卷；包含型重复、相同短句和带前导差异的片段会保留，交给校对、质量报告与人工合并，避免误删真实重复或改变断句。较宽的合并仍保留在 `python/overlap.py` 的默认 API 中，供离线清理或有复核的流程使用。
 - **梗概与专名仍需复核**：全片通读是辅助信息，人物和术语可能遗漏或写错，且生成质量会随模型波动；重要人名、主题词和固定说法最好写进项目术语表、误写修正或意见，再在质量报告与逐条编辑里确认。
 - **识别复核是证据，不是答案**：定向复听也可能受音乐、实况喊声、角色音和窗口影响；中置信的整句插入/替换尤其可能带入相邻台词或误听。默认只自动应用高置信修正，`medium` 项建议逐条审阅；扩容到 36/48 段能提高全片覆盖，但会增加耗时和待判断项目。自动拆条优先在句读/词边界切分，极端长条仍可能落在次优位置，时间仍按字数比例分配，关键处建议人工核对时间轴。当日文词级单元少于中文时，会改为合并中文分段来对齐，可能保留较长的单条显示时间，以避免空日文条或拆坏日文词。
@@ -158,9 +158,9 @@ dsh plugin --profile <profile> add link:/path/to/dsh-ai-subtitle
 
 质量与校对的通用原则、改进优先级和交付检查清单见 [docs/QA_GUIDELINES.md](docs/QA_GUIDELINES.md)。
 
-清理与检测模块的回归测试不依赖模型或真实项目音频：Python 侧用运行时 venv 的 Python 运行
-`python -m unittest tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection tests.test_speaker_sidecar`，
-Node 侧运行 `node --test tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs tests/test_speakers.mjs`。说话人、审计和拆条测试使用合成信号或虚构文本，不依赖真实项目。
+清理与检测模块、以及恢复的运行时/安装器/API/存储/客户端回归测试都不依赖模型或真实项目音频：Python 侧用运行时 venv 的 Python 运行
+`python -m unittest tests.test_audit tests.test_worker tests.test_overlap tests.test_hallucination tests.test_hallucination_strong tests.test_speaker tests.test_audit_selection tests.test_speaker_sidecar`，
+Node 侧运行 `node --test tests/api.test.mjs tests/audit.test.mjs tests/client-lifecycle.test.mjs tests/client.test.mjs tests/cues.test.mjs tests/installer.test.mjs tests/overview.test.mjs tests/punct.test.mjs tests/resplit.test.mjs tests/resume.test.mjs tests/review.test.mjs tests/runtime.test.mjs tests/storage.test.mjs tests/test_audit_apply.mjs tests/test_cues.mjs tests/test_quality.mjs tests/test_resplit.mjs tests/test_overview.mjs tests/test_prompt.mjs tests/test_speakers.mjs`。说话人、审计和拆条测试使用合成信号或虚构文本，不依赖真实项目。
 
 ## 许可
 

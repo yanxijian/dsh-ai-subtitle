@@ -128,7 +128,7 @@
 - 首条字幕起点吸附到第一段真实人声；
 - 新增 `non_speech_hallucination`、`early_start` 等审计类别，在界面中可筛选。
 
-落地状态：已加入保守的文本与时间规则（[hallucination.py](../python/hallucination.py)）：模块默认启用 A/B、关闭 C/D；转写流程启用强隔离模式（额外 C/D 规则，仅自动移除前后有较长静默的短应答或连续短应答组），其余保留为候选；可用 `strongIsolation:false` / `--no-strong-isolation` 回到 A/B，或用 `autoCleanup:false` / `--no-auto-cleanup` 全部关闭。尚未使用 `no_speech_prob` 等音频置信度，也未接入独立的语音/非语音分类或 Silero 一类 VAD。
+落地状态：已加入保守的文本与时间规则（[hallucination.py](../python/hallucination.py)）：模块默认启用 A/B、关闭 C/D；转写流程启用强隔离模式（额外 C/D 规则，仅自动移除前后有较长静默的短应答或连续短应答组），其余保留为候选；可用 `strongIsolation:false` / `--no-strong-isolation` 回到 A/B，或用 `autoCleanup:false` / `--no-auto-cleanup` 全部关闭；面板「转写后处理」也提供对应开关。尚未使用 `no_speech_prob` 等音频置信度，也未接入独立的语音/非语音分类或 Silero 一类 VAD。
 
 #### 4.2 ASR 回卷与重叠去重
 

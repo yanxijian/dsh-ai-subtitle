@@ -1,0 +1,51 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const source = readFileSync(join(root, 'client.js'), 'utf8')
+
+function block(startText, endText) {
+  const start = source.indexOf(startText)
+  assert.ok(start >= 0, `missing block: ${startText}`)
+  const end = source.indexOf(endText, start + startText.length)
+  assert.ok(end > start, `missing end marker after ${startText}: ${endText}`)
+  return source.slice(start, end)
+}
+
+describe('cue editor wire contract', () => {
+  it('saves deleted ranges and does not promote derived times to manual timing', () => {
+    const saveEdits = block('const saveEdits = async () => {', 'const importCues = async () => {')
+    assert.match(saveEdits, /if \(cue\.skip === true\) out\.skip = true/)
+    assert.match(
+      saveEdits,
+      /if \(cue\.fixed === true\) \{[\s\S]*?out\.start = Number\(cue\.start\)[\s\S]*?out\.end = Number\(cue\.end\)/,
+    )
+  })
+
+  it('marks every explicit timing edit as fixed', () => {
+    const splitCue = block('const splitCue = (index) => {', 'const mergeNext = (index) => {')
+    assert.equal((splitCue.match(/fixed: true/g) || []).length, 2)
+    const mergeNext = block('const mergeNext = (index) => {', 'const nudgeTime = (index, edge, delta) => {')
+    assert.equal((mergeNext.match(/fixed: true/g) || []).length, 1)
+    const nudgeTime = block('const nudgeTime = (index, edge, delta) => {', 'const resetTimes = () => {')
+    assert.equal((nudgeTime.match(/fixed: true/g) || []).length, 2)
+  })
+
+  it('keeps skip flags when automatic times are restored', () => {
+    const resetTimes = block('const resetTimes = () => {', 'const small =')
+    assert.match(resetTimes, /cue\.skip === true \? \{ skip: true \} : \{\}/)
+  })
+
+  it('sends the optional post-transcription cleanup switches', () => {
+    const transcribe = block('const transcribe = async () => {', 'const reviewLabel = (progress) => {')
+    assert.match(transcribe, /autoCleanup: autoCleanupOn/)
+    assert.match(transcribe, /strongIsolation: strongIsolationOn/)
+    assert.match(transcribe, /speakerCheck: speakerCheckOn/)
+    assert.match(source, /自动清理回卷重复与短促幻听/)
+    assert.match(source, /强隔离：额外删除前后静默 ≥3 秒的孤立短应答/)
+    assert.match(source, /检测疑似说话人变化/)
+  })
+})

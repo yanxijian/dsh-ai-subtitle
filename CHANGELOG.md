@@ -8,6 +8,13 @@ the reasoning is the part that does not survive in the code.
 
 ### Added
 
+- The transcribe card now exposes the three post-transcription switches:
+  automatic cleanup, strong isolation (extra removal of isolated short
+  responses), and advisory speaker-change screening. All default to on and are
+  sent explicitly by the panel.
+- Restored the removed runtime, installer, API, storage, client-lifecycle,
+  review, resume and worker-checkpoint regression suites with synthetic
+  fixtures, and added them back to the CI test job.
 - Conservative post-ASR cleanup: rollback-only overlap merging, short
   non-speech/hallucination cleanup, and advisory speaker-change candidates.
   Cleanup details are stored in `asr.json.diagnostics.cleanup`; the
@@ -51,6 +58,9 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- Sentence-final Chinese 呢 is treated as a question only in wh-questions and
+  short tag questions, so ordinary statements such as "我还以为…呢" no longer
+  keep a model-added question mark; `呢` questions such as "你在做什么呢" do.
 - The subtitle-workbench main panel now owns a vertical scroll area instead of
   being clipped by the fixed-height host column. The "术语库" and "使用说明"
   actions moved from the footer into the top-right of the page header, so they

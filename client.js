@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-01g'
+    const BUILD = 'ui-2027-01-02a'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -486,6 +486,9 @@ window.__ModuleLoader__.load({
       const [installDirDraft, setInstallDirDraft] = useState('')
       const [withModel, setWithModel] = useState(false)
       const [media, setMedia] = useState('')
+      const [autoCleanupOn, setAutoCleanupOn] = useState(true)
+      const [strongIsolationOn, setStrongIsolationOn] = useState(true)
+      const [speakerCheckOn, setSpeakerCheckOn] = useState(true)
       const [notice, setNotice] = useState('')
       const [projects, setProjects] = useState([])
       const [detail, setDetail] = useState(null)
@@ -1388,7 +1391,13 @@ window.__ModuleLoader__.load({
           try {
             result = await callApi('/transcribe', {
               method: 'POST',
-              body: JSON.stringify({ installDir: installDirRef.current || undefined, media: media.trim() }),
+              body: JSON.stringify({
+                installDir: installDirRef.current || undefined,
+                media: media.trim(),
+                autoCleanup: autoCleanupOn,
+                strongIsolation: strongIsolationOn,
+                speakerCheck: speakerCheckOn,
+              }),
             })
           } catch (error) {
             setNotice('转写失败：' + String(error && error.message ? error.message : error))
@@ -2545,6 +2554,35 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { marginTop: 8 } },
+            h(
+              'div',
+              { style: { padding: '8px 10px', marginBottom: 8, border: '1px solid ' + tokens.border, borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } },
+              h('div', { style: { fontWeight: 600, color: tokens.text } }, '转写后处理'),
+              h(
+                'label',
+                { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('input', { type: 'checkbox', checked: autoCleanupOn, onChange: (event) => setAutoCleanupOn(event.target.checked) }),
+                '自动清理回卷重复与短促幻听',
+              ),
+              h(
+                'label',
+                { style: { display: 'flex', gap: 6, alignItems: 'flex-start', opacity: autoCleanupOn ? 1 : 0.55 } },
+                h('input', {
+                  type: 'checkbox',
+                  style: { marginTop: 3 },
+                  checked: strongIsolationOn,
+                  disabled: !autoCleanupOn,
+                  onChange: (event) => setStrongIsolationOn(event.target.checked),
+                }),
+                '强隔离：额外删除前后静默 ≥3 秒的孤立短应答（更激进，可能误删真实短句）',
+              ),
+              h(
+                'label',
+                { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('input', { type: 'checkbox', checked: speakerCheckOn, onChange: (event) => setSpeakerCheckOn(event.target.checked) }),
+                '检测疑似说话人变化（仅写入提示，不改字幕）',
+              ),
+            ),
             h(B, { style: primary, onClick: transcribe, disabled: pendingActions.transcribe }, '开始转写'),
           ),
         ),

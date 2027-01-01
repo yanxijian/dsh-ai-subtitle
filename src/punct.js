@@ -22,10 +22,15 @@ export function isQuestionJp(text) {
 /** A Chinese question often needs a question mark even when the Japanese is a bare Wh-word. */
 function looksLikeQuestionZh(text) {
   const plain = String(text || '').replace(/[?？]+$/, '')
-  // Sentence-final ne (the Chinese particle U+5462) asks a question as often
-  // as ma does; treat both as question endings even when the Japanese side
-  // has no question mark or ka.
-  if (/[吗呢]$/.test(plain)) return true
+  if (/吗$/.test(plain)) return true
+  if (/呢$/.test(plain)) {
+    // Sentence-final ne is a question particle in wh-questions or short tag
+    // questions, but it also ends ordinary statements. Quoted titles are not
+    // interrogative cues, so remove them before looking for a wh-word.
+    const unquoted = plain.replace(/[“”「」『』][^“”「」『』]*[“”「」『』]/g, '')
+    if (/(?:什么|怎么|怎样|怎么样|为什么|为何|如何|哪|谁|几时|何时|多少|多久|难道|是不是|能否|可否|干嘛)/.test(unquoted)) return true
+    if (unquoted.replace(/[\s，,。、]/g, '').length <= 4) return true
+  }
   if (/么$/.test(plain) && !/(那么|这么)$/.test(plain)) return true
   if (/(对吧|是吧|对不对|好不好|行不行|可不可以)$/.test(plain)) return true
   // Only a leading Wh-word counts here: a statement is not a question just
