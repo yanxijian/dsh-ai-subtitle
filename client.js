@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-02e'
+    const BUILD = 'ui-2027-01-02f'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -132,7 +132,7 @@ window.__ModuleLoader__.load({
     }
 
     const label = { font: 'inherit', padding: '6px 10px', borderRadius: 8, cursor: 'pointer', minHeight: 32, boxSizing: 'border-box' }
-    const button = { ...label, className: 'subs-btn', border: '1px solid ' + tokens.border, background: 'transparent', color: tokens.text }
+    const button = { ...label, className: 'subs-btn', border: '1px solid ' + tokens.border, borderColor: tokens.border, fontWeight: 400, background: 'transparent', color: tokens.text }
     const primary = { ...button, className: 'subs-btn subs-btn-primary', borderColor: tokens.accent, color: tokens.accent, fontWeight: 600 }
     const dangerButton = { ...button, className: 'subs-btn subs-btn-danger', color: tokens.danger, borderColor: tokens.danger }
     const quietButton = { ...button, className: 'subs-btn subs-btn-quiet', color: tokens.muted }
@@ -153,12 +153,24 @@ window.__ModuleLoader__.load({
           : hover
             ? 'var(--subs-hover, rgba(127, 127, 127, 0.16))'
             : 'transparent'
+      const handleClick = (event) => {
+        setPress(false)
+        // A mouse-clicked button stays focused in browsers. Combined with the
+        // focus-driven hover state below, that made toolbar buttons look
+        // highlighted after an editing toggle. Clear mouse focus, but keep
+        // keyboard focus (detail === 0) so keyboard navigation stays visible.
+        if (event && event.detail > 0) {
+          setHover(false)
+          if (event.currentTarget && typeof event.currentTarget.blur === 'function') event.currentTarget.blur()
+        }
+        if (onClick) onClick(event)
+      }
       return h('button',
         {
           ...rest,
           className,
           disabled,
-          onClick,
+          onClick: handleClick,
           style: { ...base, backgroundColor: veil, transition: 'background-color 120ms ease' },
           onMouseEnter: () => setHover(true),
           onMouseLeave: () => {
@@ -2962,10 +2974,11 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { key: 'toolbar', style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                  h(B, { style: primary, onClick: () => exportSrt(), disabled: pendingActions.exportSrt }, '导出字幕'),
-                  h(B, { style: button, onClick: () => exportSrt('video'), disabled: pendingActions.exportSrt }, '导出到视频目录'),
+                  h(B, { key: 'export-srt', style: primary, onClick: () => exportSrt(), disabled: pendingActions.exportSrt }, '导出字幕'),
+                  h(B, { key: 'export-video', style: button, onClick: () => exportSrt('video'), disabled: pendingActions.exportSrt }, '导出到视频目录'),
                   h(B,
                     {
+                      key: 'toggle-editing',
                       style: editing ? primary : button,
                       onClick: () => {
                         if (!editing) setDraft((detail.cueList || []).map((cue) => ({ ...cue })))
@@ -2976,24 +2989,24 @@ window.__ModuleLoader__.load({
                     editing ? '取消修改' : '逐条修改',
                   ),
                   editing
-                    ? h(B, { style: primary, onClick: saveEdits, disabled: pendingActions.saveCues }, '保存修改')
-                    : h(B, { style: button, onClick: () => openProject(detail) }, '刷新'),
-                  editing ? h(B, { style: quietButton, onClick: resetTimes }, '全部恢复自动时间') : null,
-                  h(B, { style: button, onClick: () => setMergeDialog(true), disabled: editing || translateBusy || pendingActions.tidy }, '整理字幕'),
-                  h(B, { style: button, onClick: resplitNow, disabled: editing || translateBusy }, '智能拆分'),
-                  h(B, { style: button, onClick: openQuality, disabled: !detail.cueList || detail.cueList.length === 0 }, '质量报告'),
-                  h(B, { style: button, onClick: openSpeakers, disabled: editing }, '说话人'),
+                    ? h(B, { key: 'save-edits', style: primary, onClick: saveEdits, disabled: pendingActions.saveCues }, '保存修改')
+                    : h(B, { key: 'refresh-project', style: button, onClick: () => openProject(detail) }, '刷新'),
+                  editing ? h(B, { key: 'reset-times', style: quietButton, onClick: resetTimes }, '全部恢复自动时间') : null,
+                  h(B, { key: 'tidy', style: button, onClick: () => setMergeDialog(true), disabled: editing || translateBusy || pendingActions.tidy }, '整理字幕'),
+                  h(B, { key: 'resplit', style: button, onClick: resplitNow, disabled: editing || translateBusy }, '智能拆分'),
+                  h(B, { key: 'quality', style: button, onClick: openQuality, disabled: !detail.cueList || detail.cueList.length === 0 }, '质量报告'),
+                  h(B, { key: 'speakers', style: button, onClick: openSpeakers, disabled: editing }, '说话人'),
                   h(
                     B,
-                    { style: button, onClick: understandNow, disabled: editing || translateBusy || !review },
+                    { key: 'overview', style: button, onClick: understandNow, disabled: editing || translateBusy || !review },
                     overviewBusy ? 'AI 通读中…' : overview ? '重新通读全片' : 'AI通读全片',
                   ),
                   h(
                     B,
-                    { style: button, onClick: auditNow, disabled: editing || translateBusy || !review },
+                    { key: 'audit', style: button, onClick: auditNow, disabled: editing || translateBusy || !review },
                     auditBusy ? 'AI 识别复核中…' : audit && audit.review ? '重新识别复核' : 'AI识别复核',
                   ),
-                  h(B, { style: quietButton, onClick: () => setAudioDialog(true) }, '删除音频'),
+                  h(B, { key: 'delete-audio', style: quietButton, onClick: () => setAudioDialog(true) }, '删除音频'),
                 ),
                 !editing && review && review.batches > 0 && review.translated < review.batches
                   ? h(

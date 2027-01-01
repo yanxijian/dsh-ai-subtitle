@@ -81,4 +81,14 @@ describe('cue editor wire contract', () => {
     assert.match(source, /正在准备试听片段…/)
     assert.match(source, /disabled: clipIsLoading\(/)
   })
+
+  it('does not leave stale hover/focus borders after editing is cancelled', () => {
+    assert.match(source, /const handleClick = \(event\) => \{/)
+    assert.match(source, /event\.detail > 0/)
+    assert.match(source, /event\.currentTarget\.blur\(\)/)
+    assert.match(source, /key: 'toggle-editing'/)
+    assert.match(source, /key: 'save-edits'/)
+    assert.match(source, /key: 'refresh-project'/)
+    assert.match(source, /borderColor: tokens\.border, fontWeight: 400/)
+  })
 })

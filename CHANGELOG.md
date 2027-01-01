@@ -60,6 +60,11 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- Entering and leaving cue editing no longer leaves toolbar buttons with a
+  thick bright border: mouse clicks clear hover/focus state while keyboard
+  focus is preserved, base buttons reset `borderColor`/`fontWeight` explicitly,
+  and the toolbar buttons have stable keys so `刷新` does not reuse `保存修改`'s
+  component state.
 - Audition no longer reflows the caption/audit lists while a clip is loading:
   every `▶ 试听` label keeps its width, only the clicked button is temporarily
   disabled, and the loading state lives in the fixed bottom player.
