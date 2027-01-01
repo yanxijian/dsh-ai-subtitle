@@ -55,4 +55,11 @@ describe('cue editor wire contract', () => {
     assert.match(source, /style: \{ \.\.\.medium, marginLeft: 'auto' \}/)
     assert.match(source, /'转写后处理 · ' \+ \(postProcessOpen \? '收起 ▴' : '展开 ▾'\)/)
   })
+
+  it('derives scrollbar colours from the DSH theme and styles the page scroll container', () => {
+    assert.match(source, /--subs-scrollbar: color-mix\(in srgb, var\(--dsw-alias-text-primary/)
+    assert.match(source, /scrollbar-color: var\(--subs-scrollbar\) transparent/)
+    assert.match(source, /\.subs-scroll::-webkit-scrollbar-thumb/)
+    assert.match(source, /className: 'subs-scroll'/)
+  })
 })

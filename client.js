@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-02b'
+    const BUILD = 'ui-2027-01-02c'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -184,12 +184,40 @@ window.__ModuleLoader__.load({
         --subs-hover: rgba(127, 127, 127, 0.16);
         --subs-press: rgba(127, 127, 127, 0.28);
       }
+      .subs-scope,
+      .subs-scroll {
+        /* Match the current DSH foreground so the thumb adapts to light/dark skins. */
+        --subs-scrollbar: rgba(127, 127, 127, 0.38);
+        --subs-scrollbar-hover: rgba(127, 127, 127, 0.62);
+        scrollbar-width: thin;
+        scrollbar-color: var(--subs-scrollbar) transparent;
+      }
       @supports (color: color-mix(in srgb, red, blue)) {
         .subs-scope {
           --subs-hover: color-mix(in srgb, var(--dsw-alias-text-primary, #8a8a8a) 10%, transparent);
           --subs-press: color-mix(in srgb, var(--dsw-alias-text-primary, #8a8a8a) 20%, transparent);
         }
+        .subs-scope,
+        .subs-scroll {
+          --subs-scrollbar: color-mix(in srgb, var(--dsw-alias-text-primary, #8a8a8a) 30%, transparent);
+          --subs-scrollbar-hover: color-mix(in srgb, var(--dsw-alias-text-primary, #8a8a8a) 52%, transparent);
+        }
       }
+      .subs-scope::-webkit-scrollbar,
+      .subs-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+      .subs-scope::-webkit-scrollbar-track,
+      .subs-scroll::-webkit-scrollbar-track { background: transparent; }
+      .subs-scope::-webkit-scrollbar-thumb,
+      .subs-scroll::-webkit-scrollbar-thumb {
+        background-color: var(--subs-scrollbar);
+        border: 2px solid transparent;
+        background-clip: content-box;
+        border-radius: 999px;
+      }
+      .subs-scope::-webkit-scrollbar-thumb:hover,
+      .subs-scroll::-webkit-scrollbar-thumb:hover { background-color: var(--subs-scrollbar-hover); }
+      .subs-scope::-webkit-scrollbar-corner,
+      .subs-scroll::-webkit-scrollbar-corner { background: transparent; }
       .subs-btn:focus-visible {
         outline: 2px solid var(--dsw-alias-text-link, #3d7bfd);
         outline-offset: 2px;
@@ -3878,6 +3906,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
+            className: 'subs-scroll',
             style: {
               height: '100%',
               flex: '1 1 auto',
@@ -3898,7 +3927,7 @@ window.__ModuleLoader__.load({
     function StudioPage() {
       if (!mountAllowed()) return h('div', { style: { padding: 12, color: '#c9910a', fontSize: 12 } }, '检测到面板在循环挂载，已暂停渲染以免卡死。请刷新页面；若反复出现请反馈。')
       trace('mount:sidebar')
-      return h(Boundary, null, h('div', { style: { padding: 12, height: '100%', overflow: 'auto' } }, h(StudioBody, { showHeader: false })))
+      return h(Boundary, null, h('div', { className: 'subs-scroll', style: { padding: 12, height: '100%', overflow: 'auto' } }, h(StudioBody, { showHeader: false })))
     }
 
     /** Left navigation glyph; the host passes size 18 expanded / 16 collapsed. */

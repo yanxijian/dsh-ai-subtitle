@@ -59,6 +59,9 @@ the reasoning is the part that does not survive in the code.
 
 ### Fixed
 
+- Panel, modal and sidebar scrollbars now derive their thumb colour from the
+  current DSH text colour with a neutral fallback, use a transparent track and
+  a thin rounded thumb, instead of the browser's fixed grey scrollbar.
 - Sentence-final Chinese 呢 is treated as a question only in wh-questions and
   short tag questions, so ordinary statements such as "我还以为…呢" no longer
   keep a model-added question mark; `呢` questions such as "你在做什么呢" do.
