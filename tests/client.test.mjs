@@ -48,4 +48,11 @@ describe('cue editor wire contract', () => {
     assert.match(source, /强隔离：额外删除前后静默 ≥3 秒的孤立短应答/)
     assert.match(source, /检测疑似说话人变化/)
   })
+
+  it('keeps the post-processing options collapsed next to the transcribe button', () => {
+    assert.match(source, /const \[postProcessOpen, setPostProcessOpen\] = useState\(false\)/)
+    assert.match(source, /'aria-expanded': postProcessOpen/)
+    assert.match(source, /style: \{ \.\.\.medium, marginLeft: 'auto' \}/)
+    assert.match(source, /'转写后处理 · ' \+ \(postProcessOpen \? '收起 ▴' : '展开 ▾'\)/)
+  })
 })

@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'subtitle-studio-panel'
     const API = '/dsh-ai-subtitle/api'
     // Bump whenever the bundle needs to be distinguishable in the running page.
-    const BUILD = 'ui-2027-01-02a'
+    const BUILD = 'ui-2027-01-02b'
     function trace(message) {
       try {
         const payload = JSON.stringify({ msg: String(message).slice(0, 300) })
@@ -489,6 +489,7 @@ window.__ModuleLoader__.load({
       const [autoCleanupOn, setAutoCleanupOn] = useState(true)
       const [strongIsolationOn, setStrongIsolationOn] = useState(true)
       const [speakerCheckOn, setSpeakerCheckOn] = useState(true)
+      const [postProcessOpen, setPostProcessOpen] = useState(false)
       const [notice, setNotice] = useState('')
       const [projects, setProjects] = useState([])
       const [detail, setDetail] = useState(null)
@@ -2553,11 +2554,23 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { style: { marginTop: 8 } },
+            { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+            h(B, { style: primary, onClick: transcribe, disabled: pendingActions.transcribe }, '开始转写'),
             h(
+              B,
+              {
+                key: 'post-process-toggle',
+                style: { ...medium, marginLeft: 'auto' },
+                'aria-expanded': postProcessOpen,
+                onClick: () => setPostProcessOpen((value) => !value),
+              },
+              '转写后处理 · ' + (postProcessOpen ? '收起 ▴' : '展开 ▾'),
+            ),
+          ),
+          postProcessOpen
+            ? h(
               'div',
-              { style: { padding: '8px 10px', marginBottom: 8, border: '1px solid ' + tokens.border, borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } },
-              h('div', { style: { fontWeight: 600, color: tokens.text } }, '转写后处理'),
+              { style: { marginTop: 8, padding: '8px 10px', border: '1px solid ' + tokens.border, borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11, color: tokens.muted, lineHeight: 1.6 } },
               h(
                 'label',
                 { style: { display: 'flex', gap: 6, alignItems: 'center' } },
@@ -2582,9 +2595,8 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'checkbox', checked: speakerCheckOn, onChange: (event) => setSpeakerCheckOn(event.target.checked) }),
                 '检测疑似说话人变化（仅写入提示，不改字幕）',
               ),
-            ),
-            h(B, { style: primary, onClick: transcribe, disabled: pendingActions.transcribe }, '开始转写'),
-          ),
+            )
+            : null,
         ),
 
         h(

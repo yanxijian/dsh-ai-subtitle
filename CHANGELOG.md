@@ -11,7 +11,8 @@ the reasoning is the part that does not survive in the code.
 - The transcribe card now exposes the three post-transcription switches:
   automatic cleanup, strong isolation (extra removal of isolated short
   responses), and advisory speaker-change screening. All default to on and are
-  sent explicitly by the panel.
+  sent explicitly by the panel. The options stay collapsed by default behind a
+  right-aligned toggle on the same row as Start transcription.
 - Restored the removed runtime, installer, API, storage, client-lifecycle,
   review, resume and worker-checkpoint regression suites with synthetic
   fixtures, and added them back to the CI test job.
